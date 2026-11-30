@@ -4,6 +4,76 @@ import { isContinuedNovelFloor, resolveCurrentTargetChapterIndex } from './conte
 import { refreshReaderWidgets } from './reader-ui.js';
 import { loadLedger, loadNovelData, pruneLedgerAfterChapter, saveLedger } from './storage.js';
 
+function sanitizeLedgerBeforePersist(ledger) {
+    if (!ledger || typeof ledger !== 'object') return;
+
+    // 1. Deduplicate storyBlueprint.volumes (fixes reader-ui querySelectorAll('#tt-novel-bp-volumes [data-vol-id]') matching inner buttons)
+    const volumes = ledger.storyBlueprint?.volumes;
+    if (Array.isArray(volumes) && volumes.length > 1) {
+        const seen = new Set();
+        const deduped = [];
+        for (const v of volumes) {
+            if (!v || typeof v !== 'object') continue;
+            const key = String(v.id || v.title || '').trim();
+            if (key && seen.has(key)) continue;
+            if (key) seen.add(key);
+            deduped.push({
+                ...v,
+                index: deduped.length + 1,
+            });
+        }
+        if (deduped.length !== volumes.length) {
+            ledger.storyBlueprint.volumes = deduped;
+        }
+    }
+
+    // 2. Replace older blueprint hook batches (`hook_bp_<ts>_*`) when a newer blueprint batch is merged
+    if (Array.isArray(ledger.hooks) && ledger.hooks.length > 0) {
+        const batchTimestamps = new Set();
+        for (const h of ledger.hooks) {
+            const m = String(h?.id || '').match(/^hook_bp_([a-z0-9]+)_\d+$/i);
+            if (m) {
+                const ts = parseInt(m[1], 36);
+                if (Number.isFinite(ts) && ts > 0) batchTimestamps.add(ts);
+            }
+        }
+        if (batchTimestamps.size > 1) {
+            const maxTs = Math.max(...batchTimestamps);
+            ledger.hooks = ledger.hooks.filter(h => {
+                const m = String(h?.id || '').match(/^hook_bp_([a-z0-9]+)_\d+$/i);
+                if (!m) return true;
+                const ts = parseInt(m[1], 36);
+                return !Number.isFinite(ts) || ts >= maxTs;
+            });
+        }
+    }
+}
+
+function installLedgerBlueprintGuard() {
+    const extStore = globalThis.__TAURITAVERN__?.api?.extension?.store;
+    if (!extStore || typeof extStore.setJson !== 'function' || extStore.setJson.__ttBlueprintGuardWrapped) {
+        return;
+    }
+
+    const origSetJson = extStore.setJson.bind(extStore);
+    const wrappedSetJson = async function (params) {
+        if (
+            params
+            && params.namespace === 'novel-continuation'
+            && typeof params.key === 'string'
+            && params.key.endsWith('__timeline_ledger_v1')
+            && params.value
+            && typeof params.value === 'object'
+        ) {
+            sanitizeLedgerBeforePersist(params.value);
+        }
+        return await origSetJson(params);
+    };
+
+    wrappedSetJson.__ttBlueprintGuardWrapped = true;
+    extStore.setJson = wrappedSetJson;
+}
+
 function installRecastInterceptorGuard() {
     const orig = globalThis.novelContinuation_interceptGeneration;
     if (typeof orig !== 'function' || orig.__ttRecastGuardWrapped) {
@@ -117,11 +187,13 @@ async function onMessageDeletedSyncRecast() {
     }
 }
 
+installLedgerBlueprintGuard();
 installRecastInterceptorGuard();
 
 let guardInitialized = false;
 
 export async function init() {
+    installLedgerBlueprintGuard();
     installRecastInterceptorGuard();
     await baseInit();
     if (guardInitialized) return;

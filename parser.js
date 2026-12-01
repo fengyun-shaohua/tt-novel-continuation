@@ -252,8 +252,9 @@ const LORE_EJS_TAG_REGEX = /<%[\s\S]*?%>/g;
 const LORE_SECTION_HEADING_REGEX = /^(?:(#{2,4})\s+(.+)|([\u4e00-\u9fa5A-Za-z0-9]{2,10})[:：]\s*)$/;
 const LORE_CORE_SECTION_REGEX = /^(?:基本信息|基础信息|档案|外貌|外观|外貌特征|外貌与服装|服装|着装|穿着|配饰|武器|装备|特点|性格|性格特点|性格特征|人设|源石技艺|能力|共鸣能力|技能|战斗风格|喜欢|喜好|讨厌|厌恶|语言示例|语音|口癖|台词|说话风格|秘密|定位|概述|简介|世界观|核心设定)$/;
 const LORE_DETAIL_SECTION_REGEX = /^(?:经历|过往|背景|背景故事|生平|历史|剧情表现|剧情|主线剧情|人际关系|关系|相关人物|关联角色|备注|补充|细节|其他|轶事|彩蛋)$/;
-const LORE_WORLD_CORE_PRIMARY_REGEX = /(?:世界观|总纲|基础设定|泰拉$|索拉里斯)/;
-const LORE_WORLD_CORE_SECONDARY_REGEX = /(?:专属名词|专有名词|货币体系|战力分级|地理|载具|个体武器)/;
+const LORE_TIMELINE_TITLE_REGEX = /(?:时间线|编年史|大事记|剧情脉络|剧情线|主线脉络|主线流程|故事线|阶段表|出场顺序|出场阶段|历史沿革|年表|纪年|进程|主线大纲|大事件)/i;
+const LORE_WORLD_CORE_PRIMARY_REGEX = /(?:世界观|总纲|基础设定|时间线|编年史|大事记|剧情脉络|阶段表|泰拉$|索拉里斯)/;
+const LORE_WORLD_CORE_SECONDARY_REGEX = /(?:专属名词|专有名词|货币体系|战力分级|境界|修炼体系|地理|势力|载具|个体武器)/;
 
 function cleanLoreTitle(rawTitle) {
     let s = String(rawTitle || '').trim();
@@ -540,7 +541,7 @@ function splitLongLoreEntry(baseItem, { coreMaxChars = 1700, detailMaxChars = 13
     return out.length > 0 ? out : [{ ...baseItem, baseTitle: baseItem.title, chunkKind: 'core' }];
 }
 
-function buildCompactWorldCoreDigest(constantItems, maxChars = 1800) {
+function buildCompactWorldCoreDigest(constantItems, maxChars = 2600) {
     if (!Array.isArray(constantItems) || constantItems.length === 0) return '';
     const ranked = [...constantItems]
         .filter(it => it && it.chunkKind === 'core' && it.content)
@@ -548,9 +549,10 @@ function buildCompactWorldCoreDigest(constantItems, maxChars = 1800) {
             const score = (x) => {
                 const ct = cleanLoreTitle(x.title);
                 let s = 0;
-                if (LORE_WORLD_CORE_PRIMARY_REGEX.test(ct)) s += 40;
+                if (LORE_TIMELINE_TITLE_REGEX.test(ct)) s += 55;
+                else if (LORE_WORLD_CORE_PRIMARY_REGEX.test(ct)) s += 40;
                 else if (LORE_WORLD_CORE_SECONDARY_REGEX.test(ct)) s += 15;
-                return s - Math.min(8, x.content.length / 1000);
+                return s - Math.min(8, x.content.length / 1200);
             };
             return score(b) - score(a);
         });
@@ -560,14 +562,57 @@ function buildCompactWorldCoreDigest(constantItems, maxChars = 1800) {
         if (used >= maxChars) break;
         const remain = maxChars - used;
         if (remain < 140) break;
-        const snippet = it.content.length > Math.min(900, remain)
-            ? `${it.content.slice(0, Math.min(900, remain))}……`
+        const perCap = LORE_TIMELINE_TITLE_REGEX.test(cleanLoreTitle(it.title)) ? 1400 : 1100;
+        const snippet = it.content.length > Math.min(perCap, remain)
+            ? `${it.content.slice(0, Math.min(perCap, remain))}……`
             : it.content;
         const block = `【${cleanLoreTitle(it.title) || it.title}】\n${snippet}`;
         parts.push(block);
         used += block.length + 2;
     }
     return parts.join('\n\n').trim();
+}
+
+/**
+ * Extracts canon timeline / stage / chronology entries from a lore item list
+ * so blueprint and director outline planning always receive chronological anchors
+ * regardless of keyword overlap.
+ *
+ * @param {Array<any>} items
+ * @param {{ maxItems?: number, maxItemChars?: number }} [options]
+ * @returns {Array<{ id: string, title: string, baseTitle: string, category: string, content: string }>}
+ */
+export function extractTimelineLoreItems(items, options = {}) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    const maxItems = Math.max(1, Number(options.maxItems ?? 6));
+    const maxItemChars = Math.max(300, Number(options.maxItemChars ?? 1800));
+    const matched = [];
+    for (const item of items) {
+        if (!item?.content) continue;
+        const cleanTitle = cleanLoreTitle(item.baseTitle || item.title || '');
+        const rawTitle = String(item.title || '');
+        const category = String(item.category || '');
+        const isTimelineTitle = LORE_TIMELINE_TITLE_REGEX.test(cleanTitle)
+            || LORE_TIMELINE_TITLE_REGEX.test(rawTitle)
+            || /^(?:时间线|编年史|大事记|剧情脉络|阶段表)$/.test(category);
+        if (!isTimelineTitle) continue;
+        matched.push({
+            id: String(item.id || ''),
+            title: String(item.title || cleanTitle || '原著时间线'),
+            baseTitle: String(item.baseTitle || item.title || ''),
+            category: category || '时间线',
+            chunkKind: item.chunkKind || 'core',
+            isConstant: Boolean(item.isConstant),
+            content: item.content.length > maxItemChars
+                ? `${item.content.slice(0, maxItemChars)}……`
+                : item.content,
+        });
+    }
+    matched.sort((a, b) => {
+        const score = (x) => (x.isConstant ? 20 : 0) + (x.chunkKind === 'core' ? 12 : 0);
+        return score(b) - score(a);
+    });
+    return matched.slice(0, maxItems);
 }
 
 /**
@@ -607,7 +652,7 @@ export function parseSupplementaryDatabaseDetailed(rawText, fileName = '补充�
         stats.itemCount = items.length;
         stats.worldCoreCount = constantItems.length;
         stats.totalChars = items.reduce((sum, it) => sum + String(it.content || '').length, 0);
-        const worldCoreDigest = buildCompactWorldCoreDigest(constantItems, 1800);
+        const worldCoreDigest = buildCompactWorldCoreDigest(constantItems, 2600);
         return { items, worldCoreDigest, stats };
     };
 
@@ -1229,6 +1274,12 @@ export function searchCanonDatabaseCjk(queryText, items, options = {}) {
     if (!Array.isArray(items) || items.length === 0) return [];
     const topK = Number(options.topK ?? 4);
     const maxItemChars = Number(options.maxItemChars ?? 1400);
+    const prioritizeTimeline = Boolean(options.prioritizeTimeline);
+    const excludeTitles = new Set(
+        Array.isArray(options.excludeTitles)
+            ? options.excludeTitles.map(s => String(s || '').trim()).filter(Boolean)
+            : [],
+    );
     const pinnedNames = Array.isArray(options.pinnedNames)
         ? options.pinnedNames.map(s => String(s || '').trim().toLowerCase()).filter(Boolean)
         : [];
@@ -1239,10 +1290,16 @@ export function searchCanonDatabaseCjk(queryText, items, options = {}) {
     const scored = [];
     for (const item of items) {
         if (!item?.content) continue;
+        if (excludeTitles.size > 0 && excludeTitles.has(String(item.title || '').trim())) continue;
         let score = 0;
         let directHit = false;
         const cleanTitle = cleanLoreTitle(item.baseTitle || item.title || '');
         const lowerTitle = cleanTitle.toLowerCase();
+
+        if (prioritizeTimeline && LORE_TIMELINE_TITLE_REGEX.test(cleanTitle)) {
+            score += 24;
+            directHit = true;
+        }
 
         for (const pin of pinnedNames) {
             const matchesPin = lowerTitle === pin

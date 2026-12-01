@@ -186,6 +186,8 @@ export function normalizeStoryBlueprint(raw = null) {
         worldRules: String(src.worldRules || '').trim(),
         endingDirection: String(src.endingDirection || '').trim(),
         volumes,
+        canonAuditReport: String(src.canonAuditReport || '').trim(),
+        canonAuditUpdatedAt: Number(src.canonAuditUpdatedAt || 0),
         updatedAt: Number(src.updatedAt || 0),
     };
 }

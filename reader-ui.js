@@ -3,6 +3,7 @@ import { getContext } from '/scripts/extensions.js';
 import { isBoundedChatSurfaceView, jumpBoundedChatSurfaceToMessage, resetChatSurfaceView } from '/script.js';
 import { DEFAULT_CLICHE_TERMS } from './cliche-guard.js';
 import { hasStoryBlueprintData, isContinuedNovelFloor, resolveActiveVolume } from './context-assembler.js';
+import { detectExplicitVolumeCountFromDraft } from './outline-director.js';
 import { stripNonStoryBlocks } from './parser.js';
 import {
     listGlobalLorePacks,
@@ -934,9 +935,16 @@ function renderSceneOutlineSubView(bodyEl, segHtml, progressHtml, ledger, bp, ta
                 <div class="tt-novel-section-title">分章大纲队列（${savedChapters.length}）</div>
                 <div class="tt-novel-card-actions">
                     <button type="button" id="tt-novel-outline-add-ch" class="menu_button tt-novel-btn-sm">${uiIcon('plus', 12)} 新增</button>
+                    ${savedChapters.length > 0 ? `<button type="button" id="tt-novel-outline-audit" class="menu_button tt-novel-btn-sm" ${task.running ? 'disabled' : ''}>核查时间线</button>` : ''}
                     ${savedChapters.length > 0 ? '<button type="button" id="tt-novel-outline-save-all" class="menu_button tt-novel-btn-sm">保存修改</button>' : ''}
                 </div>
             </div>
+            ${ledger?.draftOutline?.canonAuditReport ? `
+                <details class="tt-novel-subfold" style="margin-bottom: 8px;" open>
+                    <summary>查看分章原著时间线审计报告</summary>
+                    <div class="tt-novel-pre-wrap">${escapeHtml(ledger.draftOutline.canonAuditReport)}</div>
+                </details>
+            ` : ''}
             <div class="tt-novel-card-stack">${chapterCardsHtml}</div>
         </section>
     `;
@@ -1000,6 +1008,11 @@ function renderSceneOutlineSubView(bodyEl, segHtml, progressHtml, ledger, bp, ta
             chapterCount: outlineDraftUiState.chapterCount,
             paceMode: outlineDraftUiState.paceMode,
         });
+    });
+
+    bodyEl.querySelector('#tt-novel-outline-audit')?.addEventListener('click', async () => {
+        await persistDraftChapters(collectEditedChapters());
+        await handlers.onAuditDirectorOutline?.();
     });
 
     const collectEditedChapters = () => savedChapters.map(ch => {
@@ -1106,6 +1119,11 @@ function renderSceneOutlineSubView(bodyEl, segHtml, progressHtml, ledger, bp, ta
 function renderBlueprintSubView(bodyEl, segHtml, progressHtml, ledger, bp, task) {
     const hasOrigNovel = Boolean(cachedNovelData?.chapters?.length);
     const hasBp = hasStoryBlueprintData(bp);
+    const draftDetectedVols = detectExplicitVolumeCountFromDraft(bp.seedNotes);
+    const effectiveUiVolCount = draftDetectedVols || Number(outlineDraftUiState.blueprintVolumeCount || bp.volumes.length || 4);
+    if (draftDetectedVols && !outlineDraftUiState.userPickedVolumeCount) {
+        outlineDraftUiState.blueprintVolumeCount = draftDetectedVols;
+    }
 
     const volumesHtml = bp.volumes.length === 0
         ? '<div class="tt-novel-empty">尚未建立分卷路线图。在上方填写脑洞或设定稿后点「生成总纲与分卷」，或点右侧「新增一卷」。</div>'
@@ -1183,7 +1201,7 @@ function renderBlueprintSubView(bodyEl, segHtml, progressHtml, ledger, bp, task)
                 </label>
                 <div class="tt-novel-action-bar">
                     <select id="tt-novel-bp-volcount" class="text_pole tt-novel-compact-select" aria-label="规划总卷数">
-                        ${[2, 3, 4, 5, 6].map(n => `<option value="${n}" ${Number(outlineDraftUiState.blueprintVolumeCount || 4) === n ? 'selected' : ''}>${n} 卷</option>`).join('')}
+                        ${[2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}" ${effectiveUiVolCount === n ? 'selected' : ''}>${n} 卷${draftDetectedVols === n ? '（草稿）' : ''}</option>`).join('')}
                     </select>
                     <select id="tt-novel-bp-chpervol" class="text_pole tt-novel-compact-select" aria-label="每卷预计章数">
                         ${[10, 15, 20, 30].map(n => `<option value="${n}" ${Number(outlineDraftUiState.blueprintChaptersPerVol || 15) === n ? 'selected' : ''}>约 ${n} 章/卷</option>`).join('')}
@@ -1191,10 +1209,18 @@ function renderBlueprintSubView(bodyEl, segHtml, progressHtml, ledger, bp, task)
                     <button type="button" id="tt-novel-bp-generate" class="menu_button tt-novel-btn-primary" ${task.running ? 'disabled' : ''}>
                         生成总纲与分卷
                     </button>
+                    ${hasBp ? `<button type="button" id="tt-novel-bp-audit" class="menu_button" ${task.running ? 'disabled' : ''}>核查原著时间线</button>` : ''}
                     <button type="button" id="tt-novel-bp-save" class="menu_button">保存</button>
                 </div>
             </div>
         </section>
+
+        ${bp.canonAuditReport ? `
+            <details class="tt-novel-subfold" style="margin-bottom: 8px;" open>
+                <summary>查看原著时间线与事实审计报告</summary>
+                <div class="tt-novel-pre-wrap">${escapeHtml(bp.canonAuditReport)}</div>
+            </details>
+        ` : ''}
 
         <details class="tt-novel-accordion" ${hasBp ? 'open' : ''}>
             <summary>
@@ -1262,11 +1288,14 @@ function renderBlueprintSubView(bodyEl, segHtml, progressHtml, ledger, bp, task)
             worldRules: String(bodyEl.querySelector('#tt-novel-bp-rules')?.value || '').trim(),
             endingDirection: String(bodyEl.querySelector('#tt-novel-bp-ending')?.value || '').trim(),
             volumes,
+            canonAuditReport: bp.canonAuditReport || '',
+            canonAuditUpdatedAt: Number(bp.canonAuditUpdatedAt || 0),
         });
     };
 
     bodyEl.querySelector('#tt-novel-bp-volcount')?.addEventListener('change', (e) => {
-        outlineDraftUiState.blueprintVolumeCount = Math.max(2, Math.min(8, Number(e.target.value) || 4));
+        outlineDraftUiState.blueprintVolumeCount = Math.max(2, Math.min(12, Number(e.target.value) || 4));
+        outlineDraftUiState.userPickedVolumeCount = true;
     });
     bodyEl.querySelector('#tt-novel-bp-chpervol')?.addEventListener('change', (e) => {
         outlineDraftUiState.blueprintChaptersPerVol = Math.max(5, Math.min(50, Number(e.target.value) || 15));
@@ -1274,6 +1303,11 @@ function renderBlueprintSubView(bodyEl, segHtml, progressHtml, ledger, bp, task)
     bodyEl.querySelector('#tt-novel-bp-save')?.addEventListener('click', async () => {
         await handlers.onSaveStoryBlueprint?.(collectBlueprintFromDom());
         globalThis.toastr?.success?.('已保存总纲与分卷路线图', '小说工作台');
+    });
+    bodyEl.querySelector('#tt-novel-bp-audit')?.addEventListener('click', async () => {
+        const draftBp = collectBlueprintFromDom();
+        await handlers.onSaveStoryBlueprint?.(draftBp);
+        await handlers.onAuditMasterBlueprint?.(draftBp);
     });
     bodyEl.querySelector('#tt-novel-bp-generate')?.addEventListener('click', async () => {
         const draftBp = collectBlueprintFromDom();

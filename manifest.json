@@ -1,11 +1,11 @@
 {
-    "display_name": "小说续写阅读器",
+    "display_name": "灏忚缁啓闃呰鍣?,
     "loading_order": 26,
     "generate_interceptor": "novelContinuation_interceptGeneration",
     "js": "entry.js",
     "css": "style.css",
     "author": "TauriTavern",
-    "version": "1.9.6",
+    "version": "1.9.7",
     "homePage": "https://github.com/Darkatse/TauriTavern",
     "hooks": {
         "activate": "init"

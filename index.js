@@ -22,6 +22,7 @@ import {
 } from './context-assembler.js';
 import {
     extractNovelStateBlock,
+    extractTimelineLoreItems,
     lookupLoreEntriesByName,
     parseChapterRangeSpec,
     parseNovelTxt,
@@ -31,8 +32,11 @@ import {
     stripNonStoryBlocks,
 } from './parser.js';
 import {
+    auditAndRepairDirectorOutline,
+    auditAndRepairMasterBlueprint,
     generateDirectorOutline,
     generateMasterBlueprint,
+    resolveEffectiveVolumeCount,
     resolveLatestChapterAnchor,
 } from './outline-director.js';
 import {
@@ -96,7 +100,7 @@ import {
 const SETTINGS_KEY = 'novel_continuation';
 const EXTENSION_PROMPT_TAG = 'novel_continuation_golden_context';
 const EXTENSION_PROMPT_TRAILER_TAG = 'novel_continuation_state_trailer';
-const BUNDLED_PURE_PRESET_NAME = 'TT小说续写专用-猫神融合版';
+const BUNDLED_PURE_PRESET_NAME = 'TT小说续写专用-纯净版';
 const BUNDLED_PURE_PRESET_URL = new URL('./presets/novel-continuation-pure.json', import.meta.url);
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -801,38 +805,6 @@ async function loadBundledPureNovelPreset() {
     if (!presetObj || !Array.isArray(presetObj.prompts) || !Array.isArray(presetObj.prompt_order)) {
         throw new Error('插件内置预设 JSON 格式异常（缺少 prompts 或 prompt_order）');
     }
-
-    const parts = presetObj._bundledParts;
-    if (parts && typeof parts === 'object') {
-        delete presetObj._bundledParts;
-        const fetchPart = async (relPath) => {
-            if (!relPath) return null;
-            const partUrl = new URL(relPath, BUNDLED_PURE_PRESET_URL).href;
-            const res = await fetch(partUrl, { cache: 'no-cache' });
-            if (!res.ok) {
-                throw new Error(`无法读取预设组件 ${relPath}（HTTP ${res.status}）`);
-            }
-            return await res.json();
-        };
-        const [frpData, regexData, helperData] = await Promise.all([
-            fetchPart(parts.frp),
-            fetchPart(parts.regex),
-            fetchPart(parts.helper),
-        ]);
-        presetObj.extensions = presetObj.extensions && typeof presetObj.extensions === 'object'
-            ? presetObj.extensions
-            : {};
-        if (frpData?.frpScript && presetObj.extensions.SPreset?.FinalRequestProcessing) {
-            presetObj.extensions.SPreset.FinalRequestProcessing.script = frpData.frpScript;
-        }
-        if (Array.isArray(regexData?.regex_scripts)) {
-            presetObj.extensions.regex_scripts = regexData.regex_scripts;
-        }
-        if (helperData?.tavern_helper && typeof helperData.tavern_helper === 'object') {
-            presetObj.extensions.tavern_helper = helperData.tavern_helper;
-        }
-    }
-
     return presetObj;
 }
 
@@ -889,32 +861,13 @@ async function installBundledPureNovelPreset() {
         }
     }
 
-    // Automatically allow the bundled preset's SPreset runner script in JS-Slash-Runner (酒馆助手)
-    let enabledThPresetScript = false;
-    try {
-        const th = extension_settings?.tavern_helper;
-        if (th && typeof th === 'object') {
-            th.script = th.script && typeof th.script === 'object' ? th.script : {};
-            th.script.enabled = th.script.enabled && typeof th.script.enabled === 'object' ? th.script.enabled : {};
-            const list = Array.isArray(th.script.enabled.presets) ? th.script.enabled.presets : [];
-            if (!list.includes(BUNDLED_PURE_PRESET_NAME)) {
-                th.script.enabled.presets = [...list, BUNDLED_PURE_PRESET_NAME];
-                enabledThPresetScript = true;
-            }
-        }
-    } catch {
-        // Ignore if JS-Slash-Runner is not installed
-    }
-
     const settings = getSettings();
     settings.distillPresetName = '__current__';
     saveExtensionSettings();
     await refreshReaderWidgets();
     await refreshSettingsStatusCard();
     globalThis.toastr?.success?.(
-        enabledThPresetScript
-            ? `已导入并启用「${BUNDLED_PURE_PRESET_NAME}」并自动放行 SPreset 脚本（刷新一次页面即可激活破限链）`
-            : `已导入并启用专用预设「${BUNDLED_PURE_PRESET_NAME}」（已保留原有 API 连接与模型配置）`,
+        `已导入并启用专用预设「${BUNDLED_PURE_PRESET_NAME}」（已保留原有 API 连接与模型配置）`,
         '小说续写阅读器',
     );
     return { cancelled: false, name: BUNDLED_PURE_PRESET_NAME };
@@ -1034,16 +987,63 @@ function stopBackgroundTask(taskKey) {
     globalThis.toastr?.info?.('已发送停止信号，当前后台任务将立即中止', '小说续写阅读器');
 }
 
-async function collectActivatedTavernWorldInfo({ novelData = null, ledger = null, extraTexts = [] } = {}) {
+function splitTextIntoScanChunks(text, chunkSize = 1800, maxChunks = 8) {
+    const clean = String(text || '').trim();
+    if (!clean) return [];
+    if (clean.length <= chunkSize) return [clean];
+    const chunks = [];
+    for (let pos = 0; pos < clean.length && chunks.length < maxChunks; pos += chunkSize) {
+        chunks.push(clean.slice(pos, pos + chunkSize));
+    }
+    return chunks;
+}
+
+async function collectCanonTimelineContext({ ledger = null } = {}) {
+    try {
+        const canonDb = await loadCanonDb();
+        const loreBundle = await loadActiveLoreBundle(ledger, canonDb);
+        const timelineItems = extractTimelineLoreItems(loreBundle.items, {
+            maxItems: 6,
+            maxItemChars: 1800,
+        });
+        if (timelineItems.length === 0) return { text: '', titles: [] };
+        return {
+            text: timelineItems.map(it => `- [${it.category}] ${it.title}：\n${it.content}`).join('\n\n'),
+            titles: timelineItems.map(it => it.title),
+        };
+    } catch (err) {
+        console.warn('[小说续写阅读器] 提取原著时间线锚点失败（已安全忽略）：', err);
+        return { text: '', titles: [] };
+    }
+}
+
+async function collectActivatedTavernWorldInfo({
+    novelData = null,
+    ledger = null,
+    extraTexts = [],
+    planningMode = false,
+    excludeLoreTitles = [],
+} = {}) {
     const cfg = normalizeNarrativeConfig(ledger?.narrativeConfig);
     const context = getContext();
     const chat = Array.isArray(context?.chat) ? context.chat : [];
     const scanTexts = [];
+    const extraCap = planningMode ? 16000 : 2000;
     for (const extra of extraTexts || []) {
         const clean = stripNonStoryBlocks(String(extra || '')).trim();
-        if (clean) scanTexts.push(clean.slice(-2000));
+        if (clean) scanTexts.push(planningMode ? clean.slice(0, extraCap) : clean.slice(-extraCap));
     }
-    for (let i = chat.length - 1; i >= 0 && scanTexts.length < 6; i -= 1) {
+    if (planningMode && ledger?.storyBlueprint) {
+        const bp = ledger.storyBlueprint;
+        const bpTexts = [
+            bp.title,
+            bp.premise,
+            bp.worldRules,
+            ...(bp.volumes || []).map(v => `${v.title} ${v.goal || ''} ${v.keyTurns || ''}`),
+        ].filter(Boolean).join('\n');
+        if (bpTexts.trim()) scanTexts.push(bpTexts.slice(0, 12000));
+    }
+    for (let i = chat.length - 1; i >= 0 && scanTexts.length < (planningMode ? 10 : 6); i -= 1) {
         const clean = stripNonStoryBlocks(String(chat[i]?.mes || '')).trim();
         if (clean) scanTexts.push(clean.slice(-1500));
     }
@@ -1067,16 +1067,19 @@ async function collectActivatedTavernWorldInfo({ novelData = null, ledger = null
     try {
         const canonDb = await loadCanonDb();
         const loreBundle = await loadActiveLoreBundle(ledger, canonDb);
+        const worldCoreCap = planningMode ? 3200 : 1500;
         if (loreBundle.worldCores.length > 0) {
-            for (const wc of loreBundle.worldCores.slice(0, 2)) {
-                blocks.push(`【纯净资料库核心世界观 · ${wc.packName}】\n${wc.digest.slice(0, 1500)}`);
+            for (const wc of loreBundle.worldCores.slice(0, planningMode ? 3 : 2)) {
+                blocks.push(`【纯净资料库核心世界观 · ${wc.packName}】\n${wc.digest.slice(0, worldCoreCap)}`);
             }
         }
         if (loreBundle.items.length > 0 && scanTexts.length > 0) {
             const hits = searchCanonDatabaseCjk(scanTexts.join('\n'), loreBundle.items, {
-                topK: 5,
-                maxItemChars: 1300,
+                topK: planningMode ? 20 : 5,
+                maxItemChars: planningMode ? 1100 : 1300,
                 pinnedNames: recastTargetNames,
+                prioritizeTimeline: planningMode,
+                excludeTitles: excludeLoreTitles,
             });
             if (hits.length > 0) {
                 blocks.push(
@@ -1093,7 +1096,10 @@ async function collectActivatedTavernWorldInfo({ novelData = null, ledger = null
     if (cfg.worldInfoMode !== 'off' && typeof getWorldInfoPrompt === 'function' && scanTexts.length > 0) {
         try {
             const maxCtx = Math.max(8192, Number(oai_settings?.openai_max_context) || 65536);
-            const wiRes = await getWorldInfoPrompt(scanTexts, maxCtx, true);
+            const wiScanInput = planningMode
+                ? scanTexts.flatMap(t => splitTextIntoScanChunks(t, 1800, 6)).slice(0, 14)
+                : scanTexts;
+            const wiRes = await getWorldInfoPrompt(wiScanInput, maxCtx, true);
             const wiText = [
                 String(wiRes?.worldInfoBefore || '').trim(),
                 String(wiRes?.worldInfoAfter || '').trim(),
@@ -1107,7 +1113,8 @@ async function collectActivatedTavernWorldInfo({ novelData = null, ledger = null
     const combined = blocks.join('\n\n').trim();
     if (!combined) return '';
 
-    const budget = cfg.worldInfoBudgetChars || 12000;
+    const baseBudget = cfg.worldInfoBudgetChars || 12000;
+    const budget = planningMode ? Math.max(22000, baseBudget) : baseBudget;
     if (combined.length <= budget) return combined;
     return `${combined.slice(0, budget)}\n……（设定与世界书内容较长，已按 ${budget} 字预算截断）`;
 }
@@ -2203,15 +2210,21 @@ async function runGenerateMasterBlueprintTask({
         return;
     }
 
+    const volInfo = resolveEffectiveVolumeCount(volumeCount, seedNotes);
+    const effectiveVolumeCount = volInfo.volumeCount;
+
+    const timelineInfo = await collectCanonTimelineContext({ ledger });
     const worldInfoContext = await collectActivatedTavernWorldInfo({
         novelData,
         ledger,
         extraTexts: [title, genreAndTone, seedNotes],
+        planningMode: true,
+        excludeLoreTitles: timelineInfo.titles,
     });
     updateLiveProgress('outline', {
         isRunning: true,
         isError: false,
-        text: `使用 [${caller.modelLabel}] 规划 L1 全书总纲 + ${volumeCount} 卷路线图 + 初始核心人物与伏笔${worldInfoContext ? '（已贯通酒馆世界书）' : ''}...`,
+        text: `使用 [${caller.modelLabel}] 规划 L1 全书总纲 + ${effectiveVolumeCount} 卷路线图${volInfo.overriddenDefault ? '（已自动识别草稿卷数）' : ''} + 初始核心人物与伏笔${timelineInfo.text ? '（已置顶原著时间线锚点）' : ''}${worldInfoContext ? '（已贯通全量资料库/世界书）' : ''}...`,
     });
 
     try {
@@ -2220,11 +2233,12 @@ async function runGenerateMasterBlueprintTask({
             creationMode,
             genreAndTone,
             seedNotes,
-            volumeCount,
+            volumeCount: effectiveVolumeCount,
             chaptersPerVolume,
             startChapter: anchor.nextChapterIndex,
             narrativeConfig: ledger.narrativeConfig,
             worldInfoContext,
+            canonTimelineContext: timelineInfo.text,
             novelData,
             existingLedger: ledger,
             signal: ctrl.signal,
@@ -2259,6 +2273,147 @@ async function runGenerateMasterBlueprintTask({
         }
         updateLiveProgress('outline', { isRunning: false, isError: true, text: `生成全书总纲失败：${error?.message || error}` });
         globalThis.toastr?.error?.(`生成全书总纲失败：${error?.message || error}`, '小说续写阅读器');
+    } finally {
+        endBackgroundTaskController('outline', ctrl);
+    }
+}
+
+async function runAuditMasterBlueprintTask(draftBlueprint = null) {
+    const [novelData, ledger] = await Promise.all([loadNovelData(), loadLedger()]);
+    const targetBp = normalizeStoryBlueprint(draftBlueprint || ledger?.storyBlueprint);
+    if (!hasStoryBlueprint(targetBp)) {
+        globalThis.toastr?.warning?.('请先生成或填写全书总纲与分卷路线图后再执行原著时间线核查', '小说续写阅读器');
+        return;
+    }
+
+    const ctrl = beginBackgroundTaskController('outline');
+    let caller;
+    try {
+        caller = createPresetModelCaller({ signal: ctrl.signal });
+    } catch (err) {
+        endBackgroundTaskController('outline', ctrl);
+        globalThis.toastr?.warning?.(err?.message || String(err), '小说续写阅读器');
+        return;
+    }
+
+    const timelineInfo = await collectCanonTimelineContext({ ledger });
+    const worldInfoContext = await collectActivatedTavernWorldInfo({
+        novelData,
+        ledger: { ...ledger, storyBlueprint: targetBp },
+        extraTexts: [targetBp.title, targetBp.genreAndTone, targetBp.seedNotes, targetBp.premise],
+        planningMode: true,
+        excludeLoreTitles: timelineInfo.titles,
+    });
+    updateLiveProgress('outline', {
+        isRunning: true,
+        isError: false,
+        text: `使用 [${caller.modelLabel}] 对照原著资料库与设定草稿，逐卷审计并纠偏时间线、事件与人物归属...`,
+    });
+
+    try {
+        const res = await auditAndRepairMasterBlueprint({
+            blueprint: targetBp,
+            seedNotes: targetBp.seedNotes,
+            worldInfoContext,
+            canonTimelineContext: timelineInfo.text,
+            existingLedger: ledger,
+            signal: ctrl.signal,
+            callModel: caller.callModel,
+        });
+        const latestLedger = await loadLedger();
+        latestLedger.storyBlueprint = normalizeStoryBlueprint(res.blueprint);
+        await saveLedger(latestLedger);
+        const msgText = `原著时间线审计与纠偏完成（${latestLedger.storyBlueprint.volumes.length} 卷已对齐，可在下方展开查看详细审计报告）！`;
+        updateLiveProgress('outline', { isRunning: false, text: msgText });
+        await refreshReaderWidgets();
+        await refreshSettingsStatusCard();
+        globalThis.toastr?.success?.(msgText, '小说续写阅读器');
+    } catch (error) {
+        if (isAbortError(error) || ctrl.signal.aborted) {
+            updateLiveProgress('outline', { isRunning: false, isError: false, text: '原著时间线审计已手动停止。' });
+            await refreshReaderWidgets();
+            return;
+        }
+        updateLiveProgress('outline', { isRunning: false, isError: true, text: `原著时间线审计失败：${error?.message || error}` });
+        globalThis.toastr?.error?.(`原著时间线审计失败：${error?.message || error}`, '小说续写阅读器');
+    } finally {
+        endBackgroundTaskController('outline', ctrl);
+    }
+}
+
+async function runAuditDirectorOutlineTask() {
+    const [novelData, ledger] = await Promise.all([loadNovelData(), loadLedger()]);
+    const savedChapters = Array.isArray(ledger?.draftOutline?.chapters)
+        ? ledger.draftOutline.chapters.filter(c => c && String(c.text || '').trim())
+        : [];
+    if (savedChapters.length === 0) {
+        globalThis.toastr?.warning?.('当前没有已生成的分章大纲可供核查', '小说续写阅读器');
+        return;
+    }
+
+    const ctrl = beginBackgroundTaskController('outline');
+    let caller;
+    try {
+        caller = createPresetModelCaller({ signal: ctrl.signal });
+    } catch (err) {
+        endBackgroundTaskController('outline', ctrl);
+        globalThis.toastr?.warning?.(err?.message || String(err), '小说续写阅读器');
+        return;
+    }
+
+    const timelineInfo = await collectCanonTimelineContext({ ledger });
+    const worldInfoContext = await collectActivatedTavernWorldInfo({
+        novelData,
+        ledger,
+        extraTexts: [
+            ...savedChapters.map(c => c.text),
+            ledger?.storyBlueprint?.seedNotes || '',
+            ledger?.storyBlueprint?.premise || '',
+        ],
+        planningMode: true,
+        excludeLoreTitles: timelineInfo.titles,
+    });
+    updateLiveProgress('outline', {
+        isRunning: true,
+        isError: false,
+        text: `使用 [${caller.modelLabel}] 核查 ${savedChapters.length} 章分镜大纲的原著时间线与人物归属并自动纠偏...`,
+    });
+
+    try {
+        const sampleTitle = novelData?.chapters?.[0]?.title || '';
+        const chapterUnit = /节\s*$/.test(String(sampleTitle).trim()) ? '节' : '章';
+        const res = await auditAndRepairDirectorOutline({
+            chapters: savedChapters,
+            blueprint: ledger.storyBlueprint,
+            worldInfoContext,
+            canonTimelineContext: timelineInfo.text,
+            ledger,
+            chapterUnit,
+            signal: ctrl.signal,
+            callModel: caller.callModel,
+        });
+        const latestLedger = await loadLedger();
+        latestLedger.draftOutline = {
+            ...(latestLedger.draftOutline || {}),
+            chapters: res.chapters,
+            outlineText: res.outlineText,
+            canonAuditReport: res.auditReport,
+            canonAuditUpdatedAt: res.auditedAt,
+            updatedAt: res.auditedAt,
+        };
+        await saveLedger(latestLedger);
+        const msgText = `已完成 ${res.chapters.length} 章分镜大纲的原著时间线审计与纠偏！`;
+        updateLiveProgress('outline', { isRunning: false, text: msgText });
+        await refreshReaderWidgets();
+        globalThis.toastr?.success?.(msgText, '小说续写阅读器');
+    } catch (error) {
+        if (isAbortError(error) || ctrl.signal.aborted) {
+            updateLiveProgress('outline', { isRunning: false, isError: false, text: '分章大纲审计已手动停止。' });
+            await refreshReaderWidgets();
+            return;
+        }
+        updateLiveProgress('outline', { isRunning: false, isError: true, text: `分章大纲审计失败：${error?.message || error}` });
+        globalThis.toastr?.error?.(`分章大纲审计失败：${error?.message || error}`, '小说续写阅读器');
     } finally {
         endBackgroundTaskController('outline', ctrl);
     }
@@ -2378,19 +2533,26 @@ async function runGenerateDirectorOutlineTask({
     }
 
     const count = Math.max(1, Math.min(8, Number(chapterCount) || 1));
+    const timelineInfo = await collectCanonTimelineContext({ ledger });
     const [canonDb, worldInfoContext] = await Promise.all([
         loadCanonDb(),
         collectActivatedTavernWorldInfo({
             novelData,
             ledger,
-            extraTexts: [userBrief, ledger?.storyBlueprint?.premise || ''],
+            extraTexts: [
+                userBrief,
+                ledger?.storyBlueprint?.premise || '',
+                ledger?.storyBlueprint?.seedNotes || '',
+            ],
+            planningMode: true,
+            excludeLoreTitles: timelineInfo.titles,
         }),
     ]);
     const loreBundle = await loadActiveLoreBundle(ledger, canonDb);
     updateLiveProgress('outline', {
         isRunning: true,
         isError: false,
-        text: `使用 [${caller.modelLabel}] · 预设 [${caller.presetLabel}] 结合最新结尾、人物灵魂卡${worldInfoContext ? '与纯净资料库/世界书' : ''}策划连续 ${count} 章原味分镜大纲...`,
+        text: `使用 [${caller.modelLabel}] · 预设 [${caller.presetLabel}] 结合最新结尾、人物灵魂卡${timelineInfo.text ? '、原著时间线锚点' : ''}${worldInfoContext ? '与纯净资料库/世界书' : ''}策划连续 ${count} 章原味分镜大纲...`,
     });
 
     try {
@@ -2404,6 +2566,7 @@ async function runGenerateDirectorOutlineTask({
             chapterCount: count,
             paceMode,
             worldInfoContext,
+            canonTimelineContext: timelineInfo.text,
             loreItems: loreBundle.items,
             signal: ctrl.signal,
             callModel: caller.callModel,
@@ -3391,8 +3554,10 @@ export async function init() {
         onCompressStyleCard: runCompressStyleCardTask,
         onSaveStoryBlueprint: handleSaveStoryBlueprint,
         onGenerateMasterBlueprint: runGenerateMasterBlueprintTask,
+        onAuditMasterBlueprint: runAuditMasterBlueprintTask,
         onGenerateVolumeRecap: runGenerateVolumeRecapTask,
         onGenerateDirectorOutline: runGenerateDirectorOutlineTask,
+        onAuditDirectorOutline: runAuditDirectorOutlineTask,
         onApplyOutlineToChat: applyDirectorOutlineToChatInput,
         getLatestChapterAnchorInfo,
         onRunDeclicheLatest: runSurgicalDeclicheLatestTask,

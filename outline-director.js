@@ -24,6 +24,91 @@ const PACE_LABELS = Object.freeze({
     climax: '高潮爆点（集中引爆积压矛盾，重点回收所选关键伏笔）',
 });
 
+const CN_SMALL_NUM_MAP = Object.freeze({
+    一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5,
+    六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12,
+});
+
+function parseSmallVolumeNumber(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return 0;
+    if (/^\d+$/.test(s)) return Number(s);
+    if (CN_SMALL_NUM_MAP[s]) return CN_SMALL_NUM_MAP[s];
+    return 0;
+}
+
+/**
+ * Detects an explicit volume count from author seedNotes (e.g. "全书 6 卷", "严格规划为 6 卷",
+ * or enumerated headings 第一卷..第六卷) so UI defaults never silently compress a 6-volume outline into 4.
+ *
+ * @param {string} seedNotes
+ * @returns {number} Detected volume count in [2, 12], or 0 if not explicitly stated.
+ */
+export function detectExplicitVolumeCountFromDraft(seedNotes) {
+    const text = String(seedNotes || '').trim();
+    if (!text) return 0;
+
+    const explicitRegexes = [
+        /(?:全书|总共|一共|共|严格规划为|规划为|分为?|拆分为?|设计为?|拟定|一共分)\s*([2-9]|1[0-2]|十二|十一|[二两三四五六七八九十])\s*卷/,
+        /([2-9]|1[0-2]|十二|十一|[二两三四五六七八九十])\s*卷(?:结构|推进框架|路线图|规划|大纲|分卷)/,
+    ];
+    for (const rx of explicitRegexes) {
+        const m = text.match(rx);
+        if (m) {
+            const n = parseSmallVolumeNumber(m[1]);
+            if (n >= 2 && n <= 12) return n;
+        }
+    }
+
+    const headingNums = new Set();
+    const headingRx = /(?:^|[\n\r\-*•·\s【（(])(?:\*{0,2})第\s*([1-9]|1[0-2]|十二|十一|[一二三四五六七八九十])\s*卷/g;
+    let hm;
+    while ((hm = headingRx.exec(text)) !== null) {
+        const n = parseSmallVolumeNumber(hm[1]);
+        if (n >= 1 && n <= 12) headingNums.add(n);
+    }
+    if (headingNums.size >= 2 && headingNums.has(1)) {
+        const maxNum = Math.max(...headingNums);
+        if (maxNum >= 2 && maxNum <= 12 && headingNums.size >= Math.ceil(maxNum * 0.7)) {
+            return maxNum;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Resolves the effective volume count for master blueprint generation,
+ * honoring explicit volume declarations in seedNotes ahead of UI defaults.
+ */
+export function resolveEffectiveVolumeCount(requestedVolumeCount = 4, seedNotes = '') {
+    const req = Math.max(2, Math.min(12, Number(requestedVolumeCount) || 4));
+    const detected = detectExplicitVolumeCountFromDraft(seedNotes);
+    if (detected >= 2 && detected <= 12) {
+        return {
+            volumeCount: detected,
+            detectedFromDraft: detected,
+            overriddenDefault: detected !== req,
+        };
+    }
+    return {
+        volumeCount: req,
+        detectedFromDraft: 0,
+        overriddenDefault: false,
+    };
+}
+
+function buildFanficCanonTimelineRules(isMasterBlueprint = false) {
+    return [
+        '【原著时间线、地图阶段与势力归属零容忍红线（同人/既有世界观必守）】：',
+        '- 严格按原著时间线与地理舞台先后顺序推进：严禁把后期地图、高阶势力或后期才登场的原著人物/大事件提前塞进当前早期阶段或错误卷中！',
+        '- 严禁张冠李戴原著人物的所属势力、宗门阵营、师承关系、立场、外貌特征与当前境界阶段；所有原著人物与事件必须严格以《原著时间线与阶段锚点》《纯净资料库/世界书》及《作者设定草稿》为准。',
+        '- 宁可原创留白，绝不胡编篡改原著：资料库与草稿未写清的细枝末节，只允许在主角支线里设计原创副本、原创配角或原创冲突，严禁靠模糊印象编造或篡改原著既定大事件、原著地名、宗门官职或历史因果！',
+        ...(isMasterBlueprint
+            ? ['- 若作者设定草稿已明确划分各卷阶段与时间顺序，必须 1:1 完整保留每一卷的独立阶段与先后次序，严禁擅自合并分卷、跳过阶段或把相邻卷章号写重叠！']
+            : ['- 分章事件必须严格落在当前卷所处地图与原著时间窗口内，严禁提前引爆后续卷才发生的大事件或跨地图乱入人物！']),
+    ];
+}
+
 /**
  * Resolves the latest chapter ending (either latest continued chapter or cutoff original chapter)
  * so the Director Outline always connects seamlessly to the exact last sentence.
@@ -191,11 +276,15 @@ export function buildDirectorOutlinePrompt({
     chapterCount = 1,
     paceMode = 'slow',
     worldInfoContext = '',
+    canonTimelineContext = '',
     loreItems = [],
 }) {
     const narrativeCfg = ledger?.narrativeConfig || {};
     const recastCfg = narrativeCfg.recast || null;
     const isRecastMode = Boolean(recastCfg?.enabled && novelData?.chapters?.length);
+    const isFanficOrCanonGrounded = ledger?.storyBlueprint?.creationMode === 'fanfic_new'
+        || Boolean(String(canonTimelineContext || '').trim())
+        || Boolean(String(worldInfoContext || '').trim());
     const excludeFlashback = narrativeCfg.excludeFlashbackFromAnchor !== false;
     const strictPov = narrativeCfg.povMode === 'strict_limited' && Boolean(String(narrativeCfg.povCharacter || '').trim());
     const povChar = strictPov ? String(narrativeCfg.povCharacter).trim() : '';
@@ -236,6 +325,7 @@ export function buildDirectorOutlinePrompt({
         ...(isRecastMode ? [
             '6.8 【逐章换角仿写 · 分镜重塑铁律】：你正在对下方提供的原著对照章节执行「换角仿写分镜策划」！必须严格保留原著的切镜节奏、事件骨架与信息差结构，但把涉及被替换角色的每个镜头、每句台词焦点与动作反应 100% 改造成新角色的真实性格、常服外貌与行为逻辑——严禁在大纲中残留被替换原名，严禁机械换皮 OOC！',
         ] : []),
+        ...(isFanficOrCanonGrounded ? buildFanficCanonTimelineRules(false) : []),
         '7. 严格按要求的 `<chapter_outline index="章号" title="章节简短标题">...</chapter_outline>` 标签输出每一章，不要输出额外寒暄或解释。',
     ].join('\n');
 
@@ -305,13 +395,21 @@ export function buildDirectorOutlinePrompt({
         }
     }
 
+    if (canonTimelineContext && String(canonTimelineContext).trim()) {
+        parts.push(
+            '',
+            '【🧭 原著时间线与阶段锚点（最高事实权威 · 人物出场时机与事件顺序严禁违背此处）】：',
+            String(canonTimelineContext).trim(),
+        );
+    }
+
     if (worldInfoContext && String(worldInfoContext).trim()) {
         const wiRule = narrativeCfg.worldInfoPriority === 'wi_strict'
             ? '严格遵循世界书中的角色外貌、常服着装与世界观硬设定，不得擅自改穿其他衣服或违背设定'
             : '世界书提供世界观、能力与外貌底骨；若本小说正文已明确改写或剧情换装，则以小说最新状态为准，严禁混搭两套服饰';
         parts.push(
             '',
-            `【已激活酒馆世界书设定（${wiRule}）】：`,
+            `【已激活酒馆世界书与资料库设定（${wiRule}）】：`,
             String(worldInfoContext).trim(),
         );
     }
@@ -464,6 +562,7 @@ export async function generateDirectorOutline({
     chapterCount = 1,
     paceMode = 'slow',
     worldInfoContext = '',
+    canonTimelineContext = '',
     loreItems = [],
     callModel,
     signal = null,
@@ -483,6 +582,7 @@ export async function generateDirectorOutline({
         chapterCount,
         paceMode,
         worldInfoContext,
+        canonTimelineContext,
         loreItems,
     });
 
@@ -544,10 +644,12 @@ export function buildMasterBlueprintPrompt({
     startChapter = 1,
     narrativeConfig = null,
     worldInfoContext = '',
+    canonTimelineContext = '',
     novelData = null,
     existingLedger = null,
 } = {}) {
-    const targetVols = Math.max(2, Math.min(8, Number(volumeCount) || 4));
+    const volResolved = resolveEffectiveVolumeCount(volumeCount, seedNotes);
+    const targetVols = volResolved.volumeCount;
     const perVol = Math.max(5, Math.min(50, Number(chaptersPerVolume) || 15));
     const startCh = Math.max(1, Number(startChapter) || 1);
     const modeDesc = creationMode === 'original'
@@ -557,14 +659,18 @@ export function buildMasterBlueprintPrompt({
     const povChar = strictPov ? String(narrativeConfig.povCharacter).trim() : '';
     const hasSeed = Boolean(String(seedNotes || '').trim());
     const isLargeDraft = String(seedNotes || '').trim().length >= 300;
+    const isFanficOrCanonGrounded = creationMode === 'fanfic_new'
+        || Boolean(String(canonTimelineContext || '').trim())
+        || Boolean(String(worldInfoContext || '').trim());
 
     const systemPrompt = [
         '你是顶级长篇小说总策划与结构架构师，负责为作者建立【逻辑严密、冲突清晰、分卷递进、人物立体不 OOC】的全书 L1 总纲、L2 分卷路线图、初始核心人物 4 维档案与长线伏笔总账。',
         '【核心策划纪律】：',
         '1. 若作者提供了详细的设定草稿或世界书，必须 100% 忠实拆解并吸收其中的人物、势力、能力规则与既定因果，绝不擅自篡改作者原设；若作者只给了简短脑洞，则顺着其核心看点补全扎实的因果链与人物动机。',
-        '2. 每一卷（L2）必须有独立且递进的核心矛盾、清晰的中段转折与卷末高潮，各卷之间严禁原地重复套路；预计章号区间必须连续衔接。',
+        '2. 每一卷（L2）必须有独立且递进的核心矛盾、清晰的中段转折与卷末高潮，各卷之间严禁原地重复套路；预计章号区间必须严格递增且连续衔接，严禁相邻两卷章号重叠！',
         '3. 核心人物必须有独立立场、私心顾虑、说话方式特征与防 OOC 红线，拒绝工具人化、拒绝贴标签式的扁平人设。',
         ...(strictPov ? [`4. 本书锁定「${povChar}」严格单视角（Limited POV），所有主线推进与伏笔揭晓必须规划为可通过「${povChar}」的所见所闻逐步触达。`] : []),
+        ...(isFanficOrCanonGrounded ? buildFanficCanonTimelineRules(true) : []),
         '5. 严格按要求的 XML 标签输出，不要输出寒暄、开场白或额外解释。',
     ].join('\n');
 
@@ -572,19 +678,27 @@ export function buildMasterBlueprintPrompt({
         `【策划类型】：${modeDesc}`,
         title ? `【暂定书名】：《${title}》` : '【暂定书名】：尚未命名（请根据题材给出一个有质感、不俗套的书名）',
         genreAndTone ? `【题材与基调】：${genreAndTone}` : '',
-        `【分卷规划规模】：规划 **${targetVols} 卷**（从第 ${startCh} 章起，每卷约 ${perVol} 章，可按剧情体量自然微调起止章号）。`,
+        `【分卷规划规模】：严格规划 **${targetVols} 卷**（从第 ${startCh} 章起，每卷约 ${perVol} 章；各卷起止章号必须严格顺延且绝不重叠，例如第 1 卷第 ${startCh}~${startCh + perVol - 1} 章、第 2 卷第 ${startCh + perVol}~${startCh + perVol * 2 - 1} 章）。`,
         '',
         hasSeed
             ? (isLargeDraft
-                ? `【作者提供的完整世界观 / 人设 / 剧情草稿（最高设定权威——请完整拆解、结构化并补齐分卷节拍，严禁遗漏核心人物与设定）】：\n${String(seedNotes).trim().slice(0, 14000)}`
+                ? `【作者提供的完整世界观 / 人设 / 剧情草稿（最高设定权威——请完整拆解、结构化并补齐分卷节拍，严禁遗漏核心人物、分卷阶段与原著时间线约束）】：\n${String(seedNotes).trim().slice(0, 16000)}`
                 : `【作者提供的核心脑洞与开篇想法（最高创意指令——请以此为核心展开成完整的全书总纲、分卷路线、核心人物与伏笔）】：\n${String(seedNotes).trim()}`)
             : '【作者未填额外草稿】：请结合下方已激活酒馆世界书、现有剧情与人物信息，规划一份完整可落地的全书总纲与分卷路线图！',
     ].filter(Boolean);
 
+    if (canonTimelineContext && String(canonTimelineContext).trim()) {
+        parts.push(
+            '',
+            '【🧭 原著时间线与阶段锚点（最高事实权威 · 分卷顺序、人物出场阶段与势力归属必须 100% 严守此处）】：',
+            String(canonTimelineContext).trim(),
+        );
+    }
+
     if (worldInfoContext && String(worldInfoContext).trim()) {
         parts.push(
             '',
-            '【已激活酒馆世界书设定（世界观底骨、人物外貌/能力与势力规则必须严格贴合此处）】：',
+            '【已激活酒馆世界书与资料库设定（世界观底骨、人物外貌/势力/境界与原著规则必须严格贴合此处）】：',
             String(worldInfoContext).trim(),
         );
     }
@@ -660,20 +774,29 @@ export function parseMasterBlueprintResponse(rawText, {
     const volRegex = /<volume>([\s\S]*?)<\/volume>/gi;
     let m;
     let cursor = Math.max(1, Number(startChapter) || 1);
+    let prevEnd = 0;
     while ((m = volRegex.exec(volumesInner)) !== null) {
         const block = m[1];
         const idx = volumes.length + 1;
         const vTitle = extractBlueprintTag(block, 'title').replace(/^第\s*\d+\s*卷[\s·：:.\-]*/, '').trim() || `第 ${idx} 卷`;
         const rangeRaw = extractBlueprintTag(block, 'chapters');
         const nums = [...rangeRaw.matchAll(/\d+/g)].map(n => Number(n[0])).filter(n => n > 0);
-        const startCh = nums[0] || cursor;
-        const endCh = nums[nums.length - 1] >= startCh ? nums[nums.length - 1] : (startCh + 14);
+        let startCh = nums[0] || cursor;
+        let endCh = nums[nums.length - 1] >= startCh ? nums[nums.length - 1] : (startCh + 14);
+        const span = Math.max(5, endCh - startCh + 1);
+        let chapterRange = rangeRaw || `第 ${startCh}~${endCh} 章`;
+        if (volumes.length > 0 && startCh <= prevEnd) {
+            startCh = prevEnd + 1;
+            endCh = startCh + span - 1;
+            chapterRange = `第 ${startCh}~${endCh} 章`;
+        }
+        prevEnd = endCh;
         cursor = endCh + 1;
         volumes.push({
             id: `vol_${idx}_${Date.now().toString(36)}`,
             index: idx,
             title: vTitle,
-            chapterRange: rangeRaw || `第 ${startCh}~${endCh} 章`,
+            chapterRange,
             startChapter: startCh,
             endChapter: endCh,
             goal: extractBlueprintTag(block, 'goal'),
@@ -742,6 +865,7 @@ export async function generateMasterBlueprint({
     startChapter = 1,
     narrativeConfig = null,
     worldInfoContext = '',
+    canonTimelineContext = '',
     novelData = null,
     existingLedger = null,
     callModel,
@@ -751,7 +875,7 @@ export async function generateMasterBlueprint({
     if (typeof callModel !== 'function') {
         throw new Error('缺少可用的模型调用函数 callModel');
     }
-    if (!String(seedNotes || '').trim() && !String(worldInfoContext || '').trim() && !novelData?.chapters?.length && !existingLedger?.chronicle?.length) {
+    if (!String(seedNotes || '').trim() && !String(worldInfoContext || '').trim() && !String(canonTimelineContext || '').trim() && !novelData?.chapters?.length && !existingLedger?.chronicle?.length) {
         throw new Error('请先输入核心脑洞/世界观人设草稿（或挂载已激活的酒馆世界书）后再生成总纲');
     }
 
@@ -765,6 +889,7 @@ export async function generateMasterBlueprint({
         startChapter,
         narrativeConfig,
         worldInfoContext,
+        canonTimelineContext,
         novelData,
         existingLedger,
     });
@@ -793,4 +918,324 @@ export async function generateMasterBlueprint({
         throw new Error('未能解析出有效的全书总纲或分卷规划，请检查模型/预设后重试');
     }
     return parsed;
+}
+
+/**
+ * Builds the Canon Fact & Timeline Audit + Auto-Repair prompt for an existing L1/L2 Master Blueprint.
+ * Catches premature character appearances, wrong faction/title/realm attributions, inverted canon events,
+ * merged/missing author-specified volumes, and overlapping chapter ranges.
+ */
+export function buildBlueprintCanonAuditPrompt({
+    blueprint = null,
+    seedNotes = '',
+    worldInfoContext = '',
+    canonTimelineContext = '',
+    existingLedger = null,
+} = {}) {
+    const bp = blueprint || {};
+    const draftSeed = String(seedNotes || bp.seedNotes || '').trim();
+    const volResolved = resolveEffectiveVolumeCount((bp.volumes || []).length || 4, draftSeed);
+    const expectedVols = volResolved.volumeCount;
+
+    const systemPrompt = [
+        '你是严格的原著考据审计官与长篇同人总策划，负责逐卷核查现有《L1 全书总纲与 L2 分卷路线图》中的【原著时间线错误、原著事件先后颠倒、人物提前串场、势力/宗门/师承/头衔/境界张冠李戴、擅自删并作者分卷、章号重叠】等硬伤，并输出完整修正版蓝图。',
+        '【审计与纠偏铁律】：',
+        '1. 最高事实基准优先级：① 原著时间线与阶段锚点 & 已激活资料库/世界书中的原著设定 → ② 作者草稿中明确写的穿越设定、原创主角/原创副本与分卷结构。严禁抹杀作者的原创搞笑脑洞、原创支线和核心人设！',
+        '2. 必须逐卷核查并修正以下 5 类硬伤：',
+        '   - (A) 人物提前串场：后期地图/高阶势力的原著角色绝不能出现在前期地图卷里；',
+        '   - (B) 势力/头衔/师承/境界错误：把 A 势力角色写成 B 势力、乱编宗门官职或给早期阶段写错境界；',
+        '   - (C) 原著事件时间线倒置或混杂：把不同阶段的大事件硬塞在同一卷，或把先后因果写反；',
+        '   - (D) 擅自编造伪原著地名/机构/历史事件：不确定原著细节时，只允许在主角支线里保留明确属于原创的副本/配角，绝不篡改原著主线地标与事件；',
+        '   - (E) 分卷被强行合并或章号重叠：若作者草稿明确要求分 N 卷，必须完整拆足 N 卷且每卷起止章号严格递增不重叠。',
+        '3. 严格按要求的 XML 标签输出审计报告与完整修正版蓝图，不要输出寒暄或多余解释。',
+    ].join('\n');
+
+    const currentVolumesText = (bp.volumes || []).map(v => [
+        `- 第 ${v.index} 卷《${v.title}》（${v.chapterRange || `第 ${v.startChapter}~${v.endChapter} 章`} · 状态=${v.status || 'planned'}）`,
+        `  目标：${v.goal || '（空）'}`,
+        `  转折：${v.keyTurns || '（空）'}`,
+        `  卷末钩子：${v.endingHook || '（空）'}`,
+    ].join('\n')).join('\n\n') || '（暂无分卷）';
+
+    const parts = [
+        `【待审计作品】：《${bp.title || '当前长篇小说'}》（模式：${bp.creationMode || 'fanfic_new'} ｜ 预期应规划卷数：${expectedVols} 卷）`,
+        bp.genreAndTone ? `【题材与基调】：${bp.genreAndTone}` : '',
+        '',
+        '【当前待核查的 L1 总纲与 L2 分卷路线图】：',
+        `- 全书总纲：${bp.premise || '（空）'}`,
+        `- 世界规则：${bp.worldRules || '（空）'}`,
+        `- 终局方向：${bp.endingDirection || '（空）'}`,
+        currentVolumesText,
+    ].filter(Boolean);
+
+    if (draftSeed) {
+        parts.push(
+            '',
+            '【作者原始设定草稿（必须完整保留其中的原创主角、原创副本与分卷结构）】：',
+            draftSeed.slice(0, 16000),
+        );
+    }
+
+    if (canonTimelineContext && String(canonTimelineContext).trim()) {
+        parts.push(
+            '',
+            '【🧭 原著时间线与阶段锚点（最高事实权威 · 逐条核对基准）】：',
+            String(canonTimelineContext).trim(),
+        );
+    }
+
+    if (worldInfoContext && String(worldInfoContext).trim()) {
+        parts.push(
+            '',
+            '【已激活原著资料库与世界书（人物归属、地图阶段与事件真相核对基准）】：',
+            String(worldInfoContext).trim(),
+        );
+    }
+
+    const existingChars = (existingLedger?.characters || []).slice(0, 12);
+    if (existingChars.length > 0) {
+        parts.push(
+            '',
+            '【当前已建核心人物卡参考】：',
+            ...existingChars.map(c => `- ${c.name}${c.role ? `（${c.role}）` : ''}：${c.canonFoundation || c.currentSituation || ''}`),
+        );
+    }
+
+    parts.push(
+        '',
+        '请严格按以下 3 个顶级 XML 块输出审计报告与完整修正版蓝图（直接输出尖括号标签不要加反引号）：',
+        '- 块 1：`<canon_audit_report>` …… `</canon_audit_report>`：逐条列出发现的原著时间线/事件/人物归属/卷数错误及具体修正点（若全无硬伤则写明「经核查，未发现原著时间线或事实冲突」）；',
+        '- 块 2：`<book_blueprint>` …… `</book_blueprint>`（内部依次包含 `<title>`、`<genre_tone>`、`<premise>`、`<world_rules>`、`<ending_direction>`）；',
+        `- 块 3：\`<volumes>\` …… \`</volumes>\`（按时间推进顺序完整输出 **${expectedVols} 卷**；每卷以 \`<volume>\` 开头、\`</volume>\` 结尾，内部依次包含 \`<title>\`、\`<chapters>\`、\`<goal>\`、\`<key_turns>\`、\`<ending_hook>\`，相邻卷起止章号严格顺延不重叠）。`,
+    );
+
+    return { systemPrompt, prompt: parts.join('\n'), expectedVols };
+}
+
+/**
+ * Parses the Canon Audit Report and repaired L1/L2 Master Blueprint while preserving
+ * existing volume recaps/statuses and enforcing monotonic non-overlapping chapter ranges.
+ */
+export function parseBlueprintCanonAuditResponse(rawText, originalBlueprint = null) {
+    const cleaned = cleanDistillProse(rawText);
+    const auditReport = extractBlueprintTag(cleaned, 'canon_audit_report') || '';
+    const orig = originalBlueprint || {};
+    const parsed = parseMasterBlueprintResponse(cleaned, {
+        creationMode: orig.creationMode || 'fanfic_new',
+        fallbackTitle: orig.title || '',
+        fallbackGenre: orig.genreAndTone || '',
+        seedNotes: orig.seedNotes || '',
+        startChapter: Number(orig.volumes?.[0]?.startChapter || 1),
+    });
+
+    const origVols = Array.isArray(orig.volumes) ? orig.volumes : [];
+    const mergedVolumes = (parsed.blueprint.volumes.length > 0 ? parsed.blueprint.volumes : origVols).map((v, i) => {
+        const prev = origVols[i] || null;
+        return {
+            ...v,
+            id: prev?.id || v.id,
+            index: i + 1,
+            status: prev?.status || (i === 0 ? 'active' : 'planned'),
+            recap: prev?.recap || '',
+            recapCheck: prev?.recapCheck || '',
+            recapUpdatedAt: Number(prev?.recapUpdatedAt || 0),
+        };
+    });
+
+    return {
+        auditReport: auditReport || '已完成原著时间线与事实审计并同步更新蓝图。',
+        blueprint: {
+            ...orig,
+            ...parsed.blueprint,
+            premise: parsed.blueprint.premise || orig.premise || '',
+            worldRules: parsed.blueprint.worldRules || orig.worldRules || '',
+            endingDirection: parsed.blueprint.endingDirection || orig.endingDirection || '',
+            volumes: mergedVolumes,
+            canonAuditReport: auditReport || '已完成原著时间线与事实审计并同步更新蓝图。',
+            canonAuditUpdatedAt: Date.now(),
+            updatedAt: Date.now(),
+        },
+        hasRepairedVolumes: parsed.blueprint.volumes.length > 0,
+    };
+}
+
+/**
+ * Runs a dedicated Canon Fact & Timeline Audit + Auto-Repair pass on an existing L1/L2 Master Blueprint.
+ */
+export async function auditAndRepairMasterBlueprint({
+    blueprint,
+    seedNotes = '',
+    worldInfoContext = '',
+    canonTimelineContext = '',
+    existingLedger = null,
+    callModel,
+    signal = null,
+}) {
+    throwIfAborted(signal);
+    if (typeof callModel !== 'function') {
+        throw new Error('缺少可用的模型调用函数 callModel');
+    }
+    if (!hasStoryBlueprintData(blueprint)) {
+        throw new Error('请先生成或填写全书总纲与分卷路线图后再执行原著时间线核查');
+    }
+
+    const { systemPrompt, prompt } = buildBlueprintCanonAuditPrompt({
+        blueprint,
+        seedNotes,
+        worldInfoContext,
+        canonTimelineContext,
+        existingLedger,
+    });
+
+    const raw = await callModel({
+        stage: 'master_blueprint_canon_audit',
+        systemPrompt,
+        prompt,
+    });
+    throwIfAborted(signal);
+
+    const cleanedRaw = cleanDistillProse(raw);
+    const hasExpectedTags = /<(?:canon_audit_report|book_blueprint|volumes|volume)\b/i.test(cleanedRaw);
+    if (!hasExpectedTags && isModelRefusalText(cleanedRaw)) {
+        throw new Error(`模型返回了拒答/道歉内容（未覆盖现有蓝图）：${cleanedRaw.slice(0, 120)}`);
+    }
+
+    const parsed = parseBlueprintCanonAuditResponse(raw, blueprint);
+    if (!parsed.hasRepairedVolumes && !parsed.auditReport) {
+        throw new Error('未能解析出有效的原著时间线审计结果，请检查模型/预设后重试');
+    }
+    return parsed;
+}
+
+/**
+ * Builds the Canon Fact & Timeline Audit + Auto-Repair prompt for the Chapter Director Outline queue.
+ */
+export function buildDirectorOutlineCanonAuditPrompt({
+    chapters = [],
+    blueprint = null,
+    worldInfoContext = '',
+    canonTimelineContext = '',
+    ledger = null,
+    chapterUnit = '章',
+} = {}) {
+    const list = Array.isArray(chapters) ? chapters.filter(c => c && String(c.text || '').trim()) : [];
+    const startIdx = Number(list[0]?.chapterIndex || 1);
+    const activeVol = resolveActiveVolume(blueprint, startIdx);
+
+    const systemPrompt = [
+        '你是严格的原著考据审计官与分镜导演，负责核查下方【分章导演大纲队列】是否存在【原著时间线错位、后期人物提前串场、原著势力/头衔/境界写错、违背当前卷纲阶段、或把原著既定大事件张冠李戴】等问题，并输出保留全部精彩节奏与原创笑点的修正版分章大纲。',
+        '【审计铁律】：',
+        '1. 严格以《原著时间线与阶段锚点》《已激活原著资料库与世界书》及《当前卷纲》为事实准绳；绝不抹杀作者原创主角与原创支线副本。',
+        '2. 保留原有的多切镜冷热交替节奏、单视角限制与反八股纪律，只精准修正违背原著时间线、地图位置、势力归属或因果顺序的镜头。',
+        '3. 严格按 `<canon_audit_report>` 与 `<chapter_outline index="章号" title="章节简短标题">` 标签输出，不要输出寒暄或多余解释。',
+    ].join('\n');
+
+    const parts = [
+        `【待核查作品】：《${blueprint?.title || '当前长篇小说'}》${activeVol ? ` · 当前卷：第 ${activeVol.index} 卷《${activeVol.title}》（${activeVol.chapterRange}）` : ''}`,
+        activeVol?.goal ? `【当前卷目标与舞台边界】：${activeVol.goal}` : '',
+        activeVol?.keyTurns ? `【当前卷关键节点】：${activeVol.keyTurns}` : '',
+        '',
+        `【待核查的分章导演大纲（共 ${list.length} ${chapterUnit}）】：`,
+        ...list.map(c => `--- 第 ${c.chapterIndex} ${chapterUnit}《${c.title || ''}》 ---\n${c.text}`),
+    ].filter(Boolean);
+
+    if (canonTimelineContext && String(canonTimelineContext).trim()) {
+        parts.push(
+            '',
+            '【🧭 原著时间线与阶段锚点（最高事实权威）】：',
+            String(canonTimelineContext).trim(),
+        );
+    }
+
+    if (worldInfoContext && String(worldInfoContext).trim()) {
+        parts.push(
+            '',
+            '【已激活原著资料库与世界书（事实核对基准）】：',
+            String(worldInfoContext).trim(),
+        );
+    }
+
+    const chars = (ledger?.characters || []).slice(0, 10);
+    if (chars.length > 0) {
+        parts.push(
+            '',
+            '【核心人物防 OOC 档案】：',
+            ...chars.map(c => `- ${c.name}${c.role ? `（${c.role}）` : ''}：${c.currentSituation || c.canonFoundation || ''}`),
+        );
+    }
+
+    parts.push(
+        '',
+        '请严格输出以下 XML 块（直接输出尖括号标签不要加反引号）：',
+        '- 块 1：`<canon_audit_report>` …… `</canon_audit_report>`：逐条列出发现的原著时间线/事件/人物归属错误及修正说明（若无错误写明「经核查，未发现原著时间线或事实冲突」）；',
+        `- 块 2：依次输出全部 **${list.length} 个**修正后的 \`<chapter_outline index="章号" title="章节简短标题">...</chapter_outline>\` 标签块（保持原有章号 ${list.map(c => c.chapterIndex).join('、')} 一一对应）。`,
+    );
+
+    return { systemPrompt, prompt: parts.join('\n'), startIdx };
+}
+
+/**
+ * Runs Canon Fact & Timeline Audit + Auto-Repair on saved chapter director outlines.
+ */
+export async function auditAndRepairDirectorOutline({
+    chapters = [],
+    blueprint = null,
+    worldInfoContext = '',
+    canonTimelineContext = '',
+    ledger = null,
+    chapterUnit = '章',
+    callModel,
+    signal = null,
+}) {
+    throwIfAborted(signal);
+    if (typeof callModel !== 'function') {
+        throw new Error('缺少可用的模型调用函数 callModel');
+    }
+    const list = Array.isArray(chapters) ? chapters.filter(c => c && String(c.text || '').trim()) : [];
+    if (list.length === 0) {
+        throw new Error('当前没有可核查的分章大纲，请先生成大纲后再执行原著时间线审计');
+    }
+
+    const { systemPrompt, prompt, startIdx } = buildDirectorOutlineCanonAuditPrompt({
+        chapters: list,
+        blueprint,
+        worldInfoContext,
+        canonTimelineContext,
+        ledger,
+        chapterUnit,
+    });
+
+    const raw = await callModel({
+        stage: 'director_outline_canon_audit',
+        systemPrompt,
+        prompt,
+    });
+    throwIfAborted(signal);
+
+    const cleanedRaw = cleanDistillProse(raw);
+    const hasExpectedTags = /<(?:canon_audit_report|chapter_outline|director_outline)\b/i.test(cleanedRaw);
+    if (!hasExpectedTags && isModelRefusalText(cleanedRaw)) {
+        throw new Error(`模型返回了拒答/道歉内容（未覆盖现有分章大纲）：${cleanedRaw.slice(0, 120)}`);
+    }
+
+    const auditReport = extractBlueprintTag(cleanedRaw, 'canon_audit_report') || '已完成分章大纲原著时间线核查与纠偏。';
+    const strippedForChapters = cleanedRaw.replace(/<canon_audit_report>[\s\S]*?<\/canon_audit_report>/gi, '').trim();
+    const repaired = parseMultiChapterOutlines(strippedForChapters, startIdx, chapterUnit);
+    if (repaired.length === 0 || repaired.every(c => c.text.length < 25)) {
+        throw new Error('未能解析出有效的修正版分章大纲，请检查模型/预设后重试');
+    }
+
+    const merged = repaired.map((ch, i) => ({
+        ...ch,
+        id: list[i]?.id || ch.id,
+        chapterIndex: Number(ch.chapterIndex || list[i]?.chapterIndex || (startIdx + i)),
+        sent: Boolean(list[i]?.sent),
+    }));
+
+    return {
+        auditReport,
+        chapters: merged,
+        outlineText: merged.map(c => c.text).join('\n\n---\n\n'),
+        auditedAt: Date.now(),
+    };
 }

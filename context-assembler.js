@@ -455,7 +455,9 @@ export function buildStoryBlueprintContextBlock(storyBlueprint, targetChapterInd
     const modeLabel = storyBlueprint.creationMode === 'original'
         ? '原创世界观长篇'
         : (storyBlueprint.creationMode === 'fanfic_new' ? '同人新开坑长篇' : '长篇连载');
-    const lines = [`【L1 全书总纲与 L2 分卷路线图（${modeLabel} · 宏观主线最高蓝图）】`];
+    const lines = [
+        `【L1 全书总纲与 L2 分卷路线图（${modeLabel} · 宏观参考路线；若与已写正文事实或作者当章新指令冲突，一律以已写正文与作者当章指令为最高优先级，严禁强行把已偏离的剧情硬掰回旧大纲！）】`,
+    ];
     if (storyBlueprint.genreAndTone) lines.push(`- 题材与基调：${storyBlueprint.genreAndTone}`);
     if (storyBlueprint.premise) lines.push(`- 核心主线与人物弧线：${storyBlueprint.premise}`);
     if (storyBlueprint.worldRules) lines.push(`- 世界观硬规则与红线：${storyBlueprint.worldRules}`);

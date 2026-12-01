@@ -975,7 +975,7 @@ export function buildNovelStateTrailerPrompt({
     const recastSrcCh = isRecastMode ? resolveRecastSourceChapter(novelData, recastCfg, 0) : null;
     const chapterUnit = (recastSrcCh?.title || anchorChapter?.title) && /节\s*$/.test(String(recastSrcCh?.title || anchorChapter?.title).trim()) ? '节' : '章';
     const targetLabel = `第 ${targetChapterIndex} ${chapterUnit}`;
-    const openHooks = resolveTimelineHooks(ledger?.hooks || [], targetChapterIndex - 1).slice(-8);
+    const openHooks = resolveTimelineHooks(ledger?.hooks || [], targetChapterIndex - 1).slice(-5);
     const refAutoOn = Boolean(nCfg.referenceTimelineMode && nCfg.autoAdvanceRefCursor !== false);
     const curRefCursor = Number(nCfg.referenceCursorChapter || 0);
     const recastFromNames = isRecastMode ? (recastCfg.mappings || []).map(m => m?.fromName).filter(Boolean) : [];
@@ -994,7 +994,7 @@ export function buildNovelStateTrailerPrompt({
         '请以 `<novel_state>` 开头、`</novel_state>` 结尾，内部按顺序包含以下子标签：',
         `- \`<chapter_summary>${targetLabel}的精要四要素总结（100~180字：写明时间地点、核心事件经过与关键对话博弈、人物关系/底线/筹码变动、本章结尾定格落点，绝不空泛）</chapter_summary>\``,
         '- `<worldbook>` …… `</worldbook>` 内按行填写：`- 人物|角色名：本章结束时的最新处境/持有物/关系变化（仅写本章有变动的条目；无则写无）`；若有换装再写 `- 外观|角色名：本章结束时的当前着装/配饰变动（无变化省略）`',
-        '- `<hooks>` …… `</hooks>` 内按行填写：`- [新伏笔] 本章新埋下的悬念、约定或隐患（无则写无）` 与 `- [已填坑] 本章已揭晓、完成或回收的旧伏笔（尽量沿用下方已有伏笔原话；无则写无）`',
+        '- `<hooks>` …… `</hooks>` 内按行填写（**宁缺毋滥，绝大多数普通章节直接写“无”**）：仅当本章明确埋下**跨多章的重大悬念、核心把柄或关键约定**时，每章最多写 **1 条** `- [新伏笔] ...`（严禁把日常小事、人物基础设定或下章即解的过渡写进伏笔）；若本章回收或解决了下方旧伏笔，则用 `- [已填坑] 原伏笔描述` 及时消坑（无则写无）',
         ...(refAutoOn
             ? [`- \`<ref_cursor>写完本章后已对齐覆盖的【${nCfg.referencePovLabel || '基准时间线'}】最大章号（纯数字，当前为 ${curRefCursor}；若本章推进并覆盖了后续基准章节请填新章号，否则保持 ${curRefCursor}）</ref_cursor>\``]
             : []),

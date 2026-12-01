@@ -745,7 +745,7 @@ export function buildMasterBlueprintPrompt({
         '  · `<current_situation>开篇/当前所处境地、手里筹码、弱点与对主角/他人的初始态度</current_situation>`',
         '  · `<voice_and_quotes>说话长短习惯、语气口癖、微动作特征 + 2 句示范性原味台词</voice_and_quotes>`',
         '  · `<ooc_red_lines>绝对 OOC 红线（明确列出 2~3 个绝不能写崩的雷区）</ooc_red_lines>`',
-        '- 块 4：`<hooks>` …… `</hooks>`（列出 **5~10 条**贯穿全书与前两卷的核心伏笔/暗线，每条一行：`[新伏笔] 具体伏笔内容 (#预计埋下章号)`）',
+        '- 块 4：`<hooks>` …… `</hooks>`（**宁缺毋滥，最多列出 0~3 条**真正贯穿全书的顶层大暗线，每条一行：`[新伏笔] 具体伏笔内容 (#预计埋下章号)`；严禁替后续章节提前硬编细碎小道具或重复人物设定，若暂无必要直接写无）',
     );
 
     return { systemPrompt, prompt: parts.join('\n') };

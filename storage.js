@@ -908,6 +908,10 @@ export async function applyExtractedStateToLedger(extracted, chapterIndex, chapt
         }
     }
 
+    const MAX_NEW_HOOKS_PER_CHAPTER = 1;
+    const MAX_AUTO_OPEN_HOOKS = 10;
+    let addedHooksThisChapter = 0;
+
     for (const hook of extracted.hooks || []) {
         if (!hook.content) continue;
         if (hook.action === 'resolve') {
@@ -919,6 +923,7 @@ export async function applyExtractedStateToLedger(extracted, chapterIndex, chapt
                 target.resolvedChapter = chapterIndex;
             }
         } else {
+            if (addedHooksThisChapter >= MAX_NEW_HOOKS_PER_CHAPTER) continue;
             const exists = ledger.hooks.some(h => h.status !== 'resolved' && hooksMatchLoosely(h.content, hook.content));
             if (!exists) {
                 ledger.hooks.push({
@@ -929,8 +934,22 @@ export async function applyExtractedStateToLedger(extracted, chapterIndex, chapt
                     autoExtracted: true,
                     status: 'open',
                 });
+                addedHooksThisChapter += 1;
             }
         }
+    }
+
+    // Keep auto-extracted unpinned open hooks bounded so 50+ chapters never snowball into 100 hooks
+    const autoOpenHooks = ledger.hooks.filter(h => h && h.autoExtracted && h.status === 'open');
+    if (autoOpenHooks.length > MAX_AUTO_OPEN_HOOKS) {
+        const overflow = autoOpenHooks.length - MAX_AUTO_OPEN_HOOKS;
+        const staleIds = new Set(
+            autoOpenHooks
+                .sort((a, b) => Number(a.plantedChapter || 0) - Number(b.plantedChapter || 0))
+                .slice(0, overflow)
+                .map(h => h.id),
+        );
+        ledger.hooks = ledger.hooks.filter(h => !staleIds.has(h.id));
     }
 
     // Auto-advance (or swipe-update) parallel reference cursor when enabled

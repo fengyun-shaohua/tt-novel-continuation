@@ -1101,7 +1101,7 @@ export async function summarizeSingleChapterState({
         `请为《${novelTitle}》第 ${chapterIndex} 章${chapterTitle ? `（${chapterTitle}）` : ''}输出完整闭合的 \`<novel_state>...</novel_state>\` 存档块（以 \`<novel_state>\` 开头、\`</novel_state>\` 结尾，直接输出尖括号标签不要加反引号）：`,
         `- \`<chapter_summary>第 ${chapterIndex} 章的四要素精要总结（100~180字：写明时间地点、核心事件经过与关键对话博弈、人物关系/底线/筹码变动、本章结尾定格落点，绝不空泛或避重就轻）</chapter_summary>\``,
         '- `<worldbook>` …… `</worldbook>` 内按行写：`- 人物|角色名：本章结束时的最新处境/持有物/关系变化（仅写有变动的；无则写无）`；有换装再写 `- 外观|角色名：本章发生的着装或外观变化（无变化省略）`',
-        '- `<hooks>` …… `</hooks>` 内按行写：`- [新伏笔] 本章新埋下的悬念、约定或把柄（无则写无）` 与 `- [已填坑] 本章回收或解决的旧伏笔（尽量沿用下方原话；无则写无）`',
+        '- `<hooks>` …… `</hooks>` 内按行写（**宁缺毋滥，普通章节直接写无**）：仅当本章明确埋下跨多章的重大悬念或核心把柄时，最多写 **1 条** `- [新伏笔] ...`；若回收或解决了旧伏笔，用 `- [已填坑] 原伏笔描述` 及时消坑（无则写无）',
         ...(refAutoOn
             ? [`- \`<ref_cursor>写完本章后已对齐覆盖的【${nCfg.referencePovLabel || '基准时间线'}】最大章号（纯数字，当前为 ${curRefCursor}；若本章推进并覆盖了后续基准章节请填新章号，否则保持 ${curRefCursor}）</ref_cursor>\``]
             : []),

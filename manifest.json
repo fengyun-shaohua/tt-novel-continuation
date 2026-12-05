@@ -5,7 +5,7 @@
     "js": "entry.js",
     "css": "style.css",
     "author": "TauriTavern",
-    "version": "1.9.10",
+    "version": "1.9.11",
     "homePage": "https://github.com/Darkatse/TauriTavern",
     "hooks": {
         "activate": "init"

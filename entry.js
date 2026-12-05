@@ -60,7 +60,6 @@ function normalizeWorldStateEntry(entry) {
 
     let state = stripChapterSuffix(rawState);
 
-    // Recover canonical names when LLM accidentally put `<attr name="状态">（第X章起）` as name
     if (!name || name === '状态') {
         if (['地点', '卷次', '原著时间线对照', '时间线'].includes(category)) {
             name = category;
@@ -80,7 +79,6 @@ function normalizeWorldStateEntry(entry) {
         }
     }
 
-    // Handle `[状态] 沈算盘|沈清禾` style category
     if (/^沈算盘$/i.test(category) && name) {
         category = '人物';
     }
@@ -155,7 +153,6 @@ function resolveHookTargetInList(hooksList, refOrText, resolvedChapter) {
 function sanitizeLedgerBeforePersist(ledger) {
     if (!ledger || typeof ledger !== 'object') return;
 
-    // 1. Deduplicate storyBlueprint.volumes (fixes reader-ui querySelectorAll('#tt-novel-bp-volumes [data-vol-id]') matching inner buttons)
     const volumes = ledger.storyBlueprint?.volumes;
     if (Array.isArray(volumes) && volumes.length > 1) {
         const seen = new Set();
@@ -175,7 +172,6 @@ function sanitizeLedgerBeforePersist(ledger) {
         }
     }
 
-    // 2. Replace older blueprint hook batches (`hook_bp_<ts>_*`) when a newer blueprint batch is merged
     if (Array.isArray(ledger.hooks) && ledger.hooks.length > 0) {
         const batchTimestamps = new Set();
         for (const h of ledger.hooks) {
@@ -196,7 +192,6 @@ function sanitizeLedgerBeforePersist(ledger) {
         }
     }
 
-    // 3. Normalize worldStates, deduplicate across formatting variations, and execute `[清除]` / `[退场]` tombstones
     if (Array.isArray(ledger.worldStates) && ledger.worldStates.length > 0) {
         const latestByKey = new Map();
         for (const rawEntry of ledger.worldStates) {
@@ -223,7 +218,6 @@ function sanitizeLedgerBeforePersist(ledger) {
         ledger.worldStates = cleanedStates;
     }
 
-    // 4. Normalize hooks, strip `<hook>` XML tags, and convert `[清除]/[恢复]/[已过期]` or `H1` refs into real resolutions
     if (Array.isArray(ledger.hooks) && ledger.hooks.length > 0) {
         const pendingClears = [];
         const keptHooks = [];
@@ -250,7 +244,6 @@ function sanitizeLedgerBeforePersist(ledger) {
             resolveHookTargetInList(keptHooks, clr.target, clr.chapter);
         }
 
-        // Also check latest AI floor's extracted resolve hooks for `H1/H2` ID references that parser couldn't match by text
         try {
             const chat = getContext()?.chat;
             if (Array.isArray(chat) && chat.length > 0 && activeHookRefMap.size > 0) {
@@ -325,7 +318,6 @@ function upgradeTrailerPromptWithStateControls(context, chat, novelData, ledger)
 
     let updatedPrompt = curPrompt;
 
-    // 1. Replace <worldbook> line instruction to add MVU-style `[清除]` ability and forbid `<attr>` / `[状态]` / `(第X章起)`
     const wbRuleReplacement = [
         '- `<worldbook>` …… `</worldbook>` 内严格按纯文本 `- 类别|名称：最新状态` 书写（**严禁**包裹 `<attr>` 标签、**严禁**在名称里写 `[状态]` 或 `（第X章起）` 后缀！）：',
         '  · 新增或更新状态：`- 人物|角色名：最新境界/持有物/处境`、`- 状态|地点：当前精确位置`、`- 状态|原著时间线对照：当前阶段`',
@@ -336,7 +328,6 @@ function upgradeTrailerPromptWithStateControls(context, chat, novelData, ledger)
         wbRuleReplacement,
     );
 
-    // 2. Replace <hooks> line instruction + open hooks reference list with [H1]/[H2] IDs and `[清除]` support
     const hooksRuleReplacement = [
         '- `<hooks>` …… `</hooks>` 内按行填写（**严禁**写 `<hook>` XML 标签！）：',
         '  · 埋设新伏笔（仅限真正跨越数章的长线悬念，勿把“明天干嘛”写成伏笔；最多 1 条，无则写无）：`- [新伏笔] 一句话长线悬念`',
@@ -368,6 +359,64 @@ function upgradeTrailerPromptWithStateControls(context, chat, novelData, ledger)
     }
 }
 
+async function applyBlackboxSilentOutlineIfNeeded(chat, type) {
+    if (type === 'quiet' || type === 'impersonate' || type === 'continue') return;
+    if (!Array.isArray(chat) || chat.length === 0) return;
+    const lastMsg = chat[chat.length - 1];
+    if (!lastMsg || !lastMsg.is_user) return;
+
+    const [novelData, ledger] = await Promise.all([loadNovelData(), loadLedger()]);
+    const chapters = Array.isArray(ledger?.draftOutline?.chapters) ? ledger.draftOutline.chapters : [];
+    if (chapters.length === 0) return;
+
+    const context = getContext();
+    const excludeFlashback = ledger?.narrativeConfig?.excludeFlashbackFromAnchor !== false;
+    const recastCfg = ledger?.narrativeConfig?.recast || null;
+    const targetIdx = resolveCurrentTargetChapterIndex(
+        context?.chat || chat,
+        novelData,
+        false,
+        excludeFlashback,
+        recastCfg,
+    );
+
+    const pending = globalThis.__TT_NOVEL_PENDING_BLACKBOX_OUTLINE__
+        || chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && !c?.sent && String(c?.text || '').trim())
+        || chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && String(c?.text || '').trim())
+        || chapters.find(c => !c?.sent && String(c?.text || '').trim());
+    globalThis.__TT_NOVEL_PENDING_BLACKBOX_OUTLINE__ = null;
+
+    if (!pending || !String(pending.text || '').trim()) return;
+    const outlineBody = String(pending.text).trim();
+
+    if (!String(lastMsg.mes || '').includes(outlineBody.slice(0, 40))) {
+        const userNote = String(lastMsg.mes || '')
+            .replace(/^【作者\/总编的本章执笔大纲指令[^】]*】：\s*/i, '')
+            .replace(/^🔒【黑箱盲盒开写[^】]*】\s*/i, '')
+            .trim();
+        const combined = userNote && !/^(继续|开写|开始|下一章|写下一章|盲盒开写)$/i.test(userNote)
+            ? `${outlineBody}\n\n【作者本章临时加戏/侧重指令（最高优先级）】：\n${userNote}`
+            : outlineBody;
+
+        lastMsg.mes = combined;
+        globalThis.__TT_NOVEL_LAST_USED_OUTLINE_ID__ = pending.id;
+
+        const liveChat = context?.chat;
+        if (Array.isArray(liveChat) && liveChat.length > 0) {
+            for (let i = liveChat.length - 1; i >= 0; i -= 1) {
+                if (liveChat[i]?.is_user) {
+                    liveChat[i].extra = liveChat[i].extra || {};
+                    liveChat[i].extra.novelAuthorOutline = combined;
+                    if (document.body.classList.contains('tt-novel-blackbox') && String(liveChat[i].mes || '').length > 120) {
+                        liveChat[i].mes = `🔒【黑箱盲盒开写 · 第 ${pending.chapterIndex || targetIdx} 章】`;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
 function installRecastInterceptorGuard() {
     const orig = globalThis.novelContinuation_interceptGeneration;
     if (typeof orig !== 'function' || orig.__ttRecastGuardWrapped) {
@@ -377,6 +426,12 @@ function installRecastInterceptorGuard() {
     const wrapped = async function (chat, contextSize, abort, type) {
         const isRewriteOrContinue = type === 'swipe' || type === 'regenerate' || type === 'continue';
         let restoreCursor = null;
+
+        try {
+            await applyBlackboxSilentOutlineIfNeeded(chat, type);
+        } catch (err) {
+            console.warn('[小说续写阅读器] 黑箱模式静默注入大纲失败：', err);
+        }
 
         if (isRewriteOrContinue) {
             try {
@@ -489,6 +544,167 @@ async function onMessageDeletedSyncRecast() {
     }
 }
 
+function installBlackboxSpoilerFreeMode() {
+    if (globalThis.__TT_NOVEL_BLACKBOX_BOOTED__) return;
+    globalThis.__TT_NOVEL_BLACKBOX_BOOTED__ = true;
+
+    const context = getContext();
+    const extSettings = context?.extensionSettings?.novel_continuation
+        || (context && context.extensionSettings ? (context.extensionSettings.novel_continuation = {}) : {});
+
+    if (extSettings.blackboxMode === undefined) {
+        extSettings.blackboxMode = true;
+    }
+    document.body.classList.toggle('tt-novel-blackbox', Boolean(extSettings.blackboxMode));
+
+    let styleEl = document.getElementById('tt-novel-blackbox-style');
+    if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = 'tt-novel-blackbox-style';
+        document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = `
+        body.tt-novel-blackbox [data-outline-text],
+        body.tt-novel-blackbox #tt-novel-outline-brief,
+        body.tt-novel-blackbox #tt-novel-bp-seed,
+        body.tt-novel-blackbox #tt-novel-bp-premise,
+        body.tt-novel-blackbox [data-vol-field="goal"],
+        body.tt-novel-blackbox [data-vol-field="keyTurns"],
+        body.tt-novel-blackbox [data-vol-field="endingHook"],
+        body.tt-novel-blackbox .tt-novel-outline-card summary strong {
+            filter: blur(9px);
+            user-select: none;
+            transition: filter 0.2s ease;
+        }
+        body.tt-novel-blackbox [data-outline-text]:focus,
+        body.tt-novel-blackbox #tt-novel-outline-brief:focus,
+        body.tt-novel-blackbox #tt-novel-bp-seed:focus,
+        body.tt-novel-blackbox #tt-novel-bp-premise:focus,
+        body.tt-novel-blackbox [data-vol-field="goal"]:focus,
+        body.tt-novel-blackbox [data-vol-field="keyTurns"]:focus,
+        body.tt-novel-blackbox [data-vol-field="endingHook"]:focus,
+        body.tt-novel-blackbox .tt-novel-outline-card summary:hover strong {
+            filter: none;
+            user-select: auto;
+        }
+        .tt-novel-pill.tt-novel-blackbox-btn.active {
+            background: rgba(168, 85, 247, 0.24);
+            border-color: rgba(192, 132, 252, 0.6);
+            color: #f3e8ff;
+        }
+        .tt-novel-pill.tt-novel-blind-write-btn {
+            background: rgba(236, 72, 153, 0.2);
+            border-color: rgba(244, 114, 182, 0.55);
+            color: #fce7f3;
+        }
+    `;
+
+    document.addEventListener('click', async (ev) => {
+        const sendBtn = ev.target?.closest?.('[data-action="send-outline-ch"]');
+        if (!sendBtn || !document.body.classList.contains('tt-novel-blackbox')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const outlineId = sendBtn.getAttribute('data-id');
+        const ledger = await loadLedger();
+        const chObj = (ledger?.draftOutline?.chapters || []).find(c => c.id === outlineId)
+            || (ledger?.draftOutline?.chapters || []).find(c => !c.sent)
+            || ledger?.draftOutline?.chapters?.[0];
+        if (!chObj || !chObj.text) return;
+        globalThis.__TT_NOVEL_PENDING_BLACKBOX_OUTLINE__ = {
+            id: chObj.id,
+            chapterIndex: chObj.chapterIndex,
+            title: chObj.title,
+            text: chObj.text,
+        };
+        const ta = document.getElementById('send_textarea');
+        if (ta) {
+            ta.value = `🔒【黑箱盲盒开写 · 第 ${chObj.chapterIndex || 1} 章】`;
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            ta.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        document.querySelector('#tt-novel-wb-close')?.click();
+        requestAnimationFrame(() => {
+            const sb = document.getElementById('send_but');
+            if (sb && !sb.classList.contains('displayNone')) sb.click();
+        });
+    }, true);
+
+    const ensureQuickbarButtons = () => {
+        const bar = document.getElementById('tt-novel-quickbar') || document.querySelector('.tt-novel-quickbar');
+        if (!bar) return;
+
+        if (!document.getElementById('tt-novel-btn-blackbox')) {
+            const bbBtn = document.createElement('button');
+            bbBtn.type = 'button';
+            bbBtn.id = 'tt-novel-btn-blackbox';
+            bbBtn.className = `tt-novel-pill tt-novel-blackbox-btn ${document.body.classList.contains('tt-novel-blackbox') ? 'active' : ''}`;
+            bbBtn.title = '切换黑箱防剧透模式（模糊隐藏大纲标题与正文，后台静默挂载分镜）';
+            bbBtn.innerHTML = '<span>🙈 黑箱</span>';
+            bbBtn.addEventListener('click', () => {
+                const next = !document.body.classList.contains('tt-novel-blackbox');
+                document.body.classList.toggle('tt-novel-blackbox', next);
+                extSettings.blackboxMode = next;
+                bbBtn.classList.toggle('active', next);
+                getContext()?.saveSettingsDebounced?.();
+                globalThis.toastr?.info?.(
+                    next
+                        ? '已开启「🙈 沉浸黑箱防剧透」：所有大纲与剧透标题已自动模糊遮蔽，点「🎲 盲盒开写」或直接在输入框发指令即可后台静默挂载下一章大纲！'
+                        : '已关闭黑箱防剧透遮罩（大纲恢复明文显示）',
+                    '小说续写阅读器',
+                );
+            });
+            bar.appendChild(bbBtn);
+        }
+
+        if (!document.getElementById('tt-novel-btn-blind-write')) {
+            const bwBtn = document.createElement('button');
+            bwBtn.type = 'button';
+            bwBtn.id = 'tt-novel-btn-blind-write';
+            bwBtn.className = 'tt-novel-pill tt-novel-blind-write-btn';
+            bwBtn.title = '零剧透盲盒开写：不暴露大纲正文，后台自动挂载下一章分镜并立即生成（可先在输入框写一句临时加戏要求再点此按钮）';
+            bwBtn.innerHTML = '<span>🎲 盲盒开写</span>';
+            bwBtn.addEventListener('click', async () => {
+                const [novelData, ledger] = await Promise.all([loadNovelData(), loadLedger()]);
+                const excludeFlashback = ledger?.narrativeConfig?.excludeFlashbackFromAnchor !== false;
+                const recastCfg = ledger?.narrativeConfig?.recast || null;
+                const targetIdx = resolveCurrentTargetChapterIndex(
+                    getContext()?.chat || [],
+                    novelData,
+                    false,
+                    excludeFlashback,
+                    recastCfg,
+                );
+                const chapters = Array.isArray(ledger?.draftOutline?.chapters) ? ledger.draftOutline.chapters : [];
+                const pending = chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && !c?.sent)
+                    || chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx))
+                    || chapters.find(c => !c?.sent);
+                if (pending) {
+                    globalThis.__TT_NOVEL_PENDING_BLACKBOX_OUTLINE__ = pending;
+                }
+                const ta = document.getElementById('send_textarea');
+                if (ta) {
+                    const extraNote = String(ta.value || '').replace(/^🔒【黑箱盲盒开写[^】]*】\s*/i, '').trim();
+                    ta.value = extraNote
+                        ? `🔒【黑箱盲盒开写 · 第 ${targetIdx} 章】${extraNote}`
+                        : `🔒【黑箱盲盒开写 · 第 ${targetIdx} 章】`;
+                    ta.dispatchEvent(new Event('input', { bubbles: true }));
+                    ta.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+                document.querySelector('#tt-novel-wb-close')?.click();
+                requestAnimationFrame(() => {
+                    const sb = document.getElementById('send_but');
+                    if (sb && !sb.classList.contains('displayNone')) sb.click();
+                });
+            });
+            bar.appendChild(bwBtn);
+        }
+    };
+
+    ensureQuickbarButtons();
+    const obs = new MutationObserver(() => ensureQuickbarButtons());
+    obs.observe(document.body, { childList: true, subtree: true });
+}
+
 installLedgerBlueprintGuard();
 installRecastInterceptorGuard();
 
@@ -498,6 +714,7 @@ export async function init() {
     installLedgerBlueprintGuard();
     installRecastInterceptorGuard();
     await baseInit();
+    installBlackboxSpoilerFreeMode();
     if (guardInitialized) return;
     guardInitialized = true;
 
@@ -506,6 +723,23 @@ export async function init() {
     if (eventSource && eventTypes?.MESSAGE_DELETED) {
         eventSource.on(eventTypes.MESSAGE_DELETED, () => {
             void onMessageDeletedSyncRecast();
+        });
+    }
+    if (eventSource && eventTypes?.MESSAGE_RECEIVED) {
+        eventSource.on(eventTypes.MESSAGE_RECEIVED, async () => {
+            try {
+                const usedId = globalThis.__TT_NOVEL_LAST_USED_OUTLINE_ID__;
+                if (!usedId) return;
+                globalThis.__TT_NOVEL_LAST_USED_OUTLINE_ID__ = null;
+                const ledger = await loadLedger();
+                const ch = (ledger?.draftOutline?.chapters || []).find(c => c.id === usedId);
+                if (ch && !ch.sent) {
+                    ch.sent = true;
+                    await saveLedger(ledger);
+                }
+            } catch {
+                // Ignore
+            }
         });
     }
 }

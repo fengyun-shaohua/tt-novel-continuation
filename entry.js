@@ -8,6 +8,7 @@ import { loadLedger, loadNovelData, pruneLedgerAfterChapter, saveLedger } from '
 const EXTENSION_PROMPT_TRAILER_TAG = 'novel_continuation_state_trailer';
 const REMOVE_PREFIX_REGEX = /^(?:\[?(?:清除|删除|移除|清空|退场|下线|失效|作废|已清除|已退场|已离场|已消耗|remove|delete|clear)\]?(?:[:：\s—\-]|$))/i;
 const HOOK_RESOLVE_PREFIX_REGEX = /^[\[【]?(?:已填坑|已回收|完成|已完成|已解决|已过期|恢复|清除|删除|移除|失效|作废|取消|resolved?|clear|delete|remove)[\]】]?[:：\s\-—]*/i;
+const DEFAULT_ANTI_HOMOGENIZATION_BRIEF = '【防同质化强制轮换指令】：严禁连续两章重复相同的玩法套路（如章章微缩钻子宫或门外敲门）！本次生成的每章分镜必须轮换完全不同的核心玩法、体位、地点与苦主配菜互动形式（如：单向落地窗前悬空火车便当/后入、桌下深喉含精接视频电话、鞋袜/连裤袜足交腿交、妇科椅透明扩阴器内窥投屏、涨奶泌乳与乳交、双女同榻叠罗汉、公共场合食堂同桌遥控锁精塞忍耐、仅在关键节点使用微缩子宫回归），并稳步推进剧情与新角色进度！';
 
 /** @type {Map<string, string>} */
 let activeHookRefMap = new Map();
@@ -269,6 +270,38 @@ function sanitizeLedgerBeforePersist(ledger) {
 
         ledger.hooks = keptHooks;
     }
+
+    // 5. Mark completed or already-past draftOutline chapters as `sent: true` so stale outlines are NEVER reused
+    if (Array.isArray(ledger.draftOutline?.chapters) && ledger.draftOutline.chapters.length > 0) {
+        let maxDoneCh = 0;
+        for (const s of (ledger.summaries || [])) {
+            const idx = Number(s?.chapterIndex || 0);
+            if (idx > maxDoneCh) maxDoneCh = idx;
+        }
+        try {
+            const chat = getContext()?.chat;
+            if (Array.isArray(chat)) {
+                for (const m of chat) {
+                    if (m && !m.is_user && !m.is_system) {
+                        const idx = Number(m.extra?.novelChapterIndex || 0);
+                        if (idx > maxDoneCh) maxDoneCh = idx;
+                    }
+                }
+            }
+        } catch {
+            // Ignore
+        }
+        const usedId = globalThis.__TT_NOVEL_LAST_USED_OUTLINE_ID__;
+        for (const ch of ledger.draftOutline.chapters) {
+            if (!ch) continue;
+            if (
+                (usedId && ch.id === usedId)
+                || (maxDoneCh > 0 && Number(ch.chapterIndex || 0) > 0 && Number(ch.chapterIndex) <= maxDoneCh)
+            ) {
+                ch.sent = true;
+            }
+        }
+    }
 }
 
 function installLedgerBlueprintGuard() {
@@ -359,6 +392,26 @@ function upgradeTrailerPromptWithStateControls(context, chat, novelData, ledger)
     }
 }
 
+function findMatchingPendingOutline(chapters, targetIdx) {
+    if (!Array.isArray(chapters) || chapters.length === 0) return null;
+    const exactUnsent = chapters.find(
+        c => Number(c?.chapterIndex) === Number(targetIdx) && !c?.sent && String(c?.text || '').trim(),
+    );
+    if (exactUnsent) return exactUnsent;
+
+    const exactAny = chapters.find(
+        c => Number(c?.chapterIndex) === Number(targetIdx) && String(c?.text || '').trim(),
+    );
+    if (exactAny) return exactAny;
+
+    // Only accept unsent chapters that are NOT from an older, already-completed chapterIndex
+    return chapters.find(
+        c => !c?.sent
+            && (!c?.chapterIndex || Number(c.chapterIndex) >= Number(targetIdx))
+            && String(c?.text || '').trim(),
+    ) || null;
+}
+
 async function applyBlackboxSilentOutlineIfNeeded(chat, type) {
     if (type === 'quiet' || type === 'impersonate' || type === 'continue') return;
     if (!Array.isArray(chat) || chat.length === 0) return;
@@ -381,9 +434,7 @@ async function applyBlackboxSilentOutlineIfNeeded(chat, type) {
     );
 
     const pending = globalThis.__TT_NOVEL_PENDING_BLACKBOX_OUTLINE__
-        || chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && !c?.sent && String(c?.text || '').trim())
-        || chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && String(c?.text || '').trim())
-        || chapters.find(c => !c?.sent && String(c?.text || '').trim());
+        || findMatchingPendingOutline(chapters, targetIdx);
     globalThis.__TT_NOVEL_PENDING_BLACKBOX_OUTLINE__ = null;
 
     if (!pending || !String(pending.text || '').trim()) return;
@@ -739,10 +790,11 @@ function installBlackboxAndAutoPilotSuite() {
         const prevUpdatedAt = Number(prevLedger?.draftOutline?.updatedAt || 0);
         const paceMode = prevLedger?.draftOutline?.paceMode || 'slow';
         const sceneCount = Number(prevLedger?.draftOutline?.sceneCount) || 4;
+        const briefToUse = String(extraNote || '').trim() || DEFAULT_ANTI_HOMOGENIZATION_BRIEF;
 
         if (typeof globalThis.__TT_NOVEL_HANDLERS__?.onGenerateDirectorOutline === 'function') {
             await globalThis.__TT_NOVEL_HANDLERS__.onGenerateDirectorOutline({
-                userBrief: extraNote || '',
+                userBrief: briefToUse,
                 chapterCount: batchSize,
                 paceMode,
                 sceneCount,
@@ -778,13 +830,12 @@ function installBlackboxAndAutoPilotSuite() {
             chSel.dispatchEvent(new Event('change', { bubbles: true }));
         }
         const briefEl = document.getElementById('tt-novel-outline-brief');
-        if (briefEl && extraNote) {
-            briefEl.value = extraNote;
+        if (briefEl) {
+            briefEl.value = briefToUse;
             briefEl.dispatchEvent(new Event('input', { bubbles: true }));
         }
-        const genBtn = extraNote
-            ? document.getElementById('tt-novel-outline-generate')
-            : document.getElementById('tt-novel-outline-auto');
+        const genBtn = document.getElementById('tt-novel-outline-generate')
+            || document.getElementById('tt-novel-outline-auto');
         if (!genBtn) {
             if (overlay) overlay.style.visibility = prevVis;
             throw new Error('未找到自动构思大纲按钮');
@@ -832,21 +883,18 @@ function installBlackboxAndAutoPilotSuite() {
                 );
 
                 let chapters = Array.isArray(ledger?.draftOutline?.chapters) ? ledger.draftOutline.chapters : [];
-                let pending = chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && !c?.sent && String(c?.text || '').trim())
-                    || chapters.find(c => !c?.sent && Number(c?.chapterIndex || 0) >= Number(targetIdx) && String(c?.text || '').trim())
-                    || chapters.find(c => !c?.sent && String(c?.text || '').trim());
+                let pending = findMatchingPendingOutline(chapters, targetIdx);
 
                 if (!pending && autoOutline) {
                     apState.label = `补大纲 (${step}/${count})`;
                     updateAutoPilotBtnUi();
-                    globalThis.toastr?.info?.(`分镜队列已写完，后台正在静默构思接下来 ${batchSize} 章黑箱分镜...`, '自动连写');
+                    globalThis.toastr?.info?.(`第 ${targetIdx} 章待写分镜为空，后台正在静默构思接下来 ${batchSize} 章差异化黑箱分镜...`, '自动连写');
                     await autoReplenishOutlineInBackground(extraNote, batchSize);
                     if (apState.aborted) break;
                     await new Promise(r => setTimeout(r, 800));
                     ledger = await loadLedger();
                     chapters = Array.isArray(ledger?.draftOutline?.chapters) ? ledger.draftOutline.chapters : [];
-                    pending = chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && !c?.sent && String(c?.text || '').trim())
-                        || chapters.find(c => !c?.sent && String(c?.text || '').trim());
+                    pending = findMatchingPendingOutline(chapters, targetIdx);
                 }
 
                 if (apState.aborted) break;
@@ -893,7 +941,7 @@ function installBlackboxAndAutoPilotSuite() {
                 const liveChat = getContext()?.chat || [];
                 const lastFloor = liveChat[liveChat.length - 1];
                 if (!lastFloor || lastFloor.is_user || String(lastFloor.mes || '').trim().length < 80) {
-                    globalThis.toastr?.error?.(`第 ${targetIdx} 章未正常生成有效正文，已自动暂停连写（已完成 ${apState.done}/${count} 章）`, '自动连写');
+                    globalThis.toastr?.error?.(`第 ${targetIdx} 章未正常生成有效正文，已自动暂停连写以防浪费额度（已完成 ${apState.done}/${count} 章）`, '自动连写');
                     break;
                 }
 
@@ -926,7 +974,7 @@ function installBlackboxAndAutoPilotSuite() {
                     <button type="button" class="menu_button tt-novel-btn-sm" data-ap-close>✕</button>
                 </div>
                 <div style="font-size:12px;opacity:0.82;line-height:1.5;">
-                    自动逐章盲盒续写；当待写分镜队列用完时，后台自动静默补齐新大纲（全程黑箱防剧透），写完一章自动归档并开写下一章。
+                    自动逐章盲盒续写；当待写分镜队列用完时，后台自动静默补齐新大纲（强制跨章轮换不同玩法防同质化，全程黑箱防剧透），写完一章自动归档并开写下一章。
                 </div>
                 <div class="tt-ap-presets">
                     <button type="button" data-ap-preset="3">连写 3 章</button>
@@ -945,9 +993,9 @@ function installBlackboxAndAutoPilotSuite() {
                 </div>
                 <label class="tt-ap-row" style="cursor:pointer;">
                     <input id="tt-ap-auto-outline" type="checkbox" checked />
-                    <span>大纲队列写完后，后台自动静默生成新大纲（零剧透）</span>
+                    <span>大纲队列写完后，后台自动静默生成差异化新大纲（零剧透）</span>
                 </label>
-                <input id="tt-ap-note" type="text" class="text_pole" placeholder="本轮连写偏好（可选，如：节奏舒缓、多写横截面与苦主配菜）" />
+                <input id="tt-ap-note" type="text" class="text_pole" placeholder="本轮连写偏好（可选，留空自动启用八大玩法轮换防同质化）" />
                 <div class="tt-ap-actions">
                     <button type="button" class="menu_button" data-ap-close>取消</button>
                     <button type="button" class="menu_button tt-novel-btn-primary" id="tt-ap-start">🚀 开始自动连写</button>
@@ -1054,9 +1102,7 @@ function installBlackboxAndAutoPilotSuite() {
                     recastCfg,
                 );
                 const chapters = Array.isArray(ledger?.draftOutline?.chapters) ? ledger.draftOutline.chapters : [];
-                const pending = chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx) && !c?.sent)
-                    || chapters.find(c => Number(c?.chapterIndex) === Number(targetIdx))
-                    || chapters.find(c => !c?.sent);
+                const pending = findMatchingPendingOutline(chapters, targetIdx);
                 if (pending) {
                     globalThis.__TT_NOVEL_PENDING_BLACKBOX_OUTLINE__ = pending;
                 }

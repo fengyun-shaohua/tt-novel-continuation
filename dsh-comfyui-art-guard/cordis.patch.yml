@@ -1,0 +1,7 @@
+- insert:
+    - id: comfyui-art-guard
+      name: dsh-comfyui-art-guard
+      config:
+        enabled: true
+        maxRetries: 3
+        stripPurgeHardWords: true

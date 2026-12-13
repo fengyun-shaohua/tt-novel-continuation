@@ -5,3 +5,6 @@
         enabled: true
         maxRetries: 3
         stripPurgeHardWords: true
+        injectFewShot: true
+        enableCatharsis: true
+        detectSafetyFinish: true

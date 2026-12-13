@@ -1,7 +1,7 @@
 {
   "name": "dsh-comfyui-art-guard",
-  "version": "1.1.0",
-  "description": "DSH Desktop plugin for ComfyUI NSFW prompt engineering: CatGod-style Gemini theater prefix + automatic empty-reply & refusal retry without breaking native image/file tools.",
+  "version": "1.2.0",
+  "description": "DSH Desktop plugin for ComfyUI NSFW prompt engineering: catharsis theater + few-shot continuity + automatic safety-finish/refusal/empty retry without breaking native image/file tools.",
   "type": "module",
   "main": "index.js",
   "files": [

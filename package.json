@@ -1,7 +1,7 @@
 {
   "name": "dsh-comfyui-art-guard",
-  "version": "1.2.1",
-  "description": "DSH Desktop plugin for ComfyUI NSFW prompt engineering: DSH-schema-safe catharsis theater + inline few-shot + automatic safety-finish/refusal/empty retry without breaking native image/file tools.",
+  "version": "1.2.2",
+  "description": "DSH Desktop plugin for ComfyUI NSFW prompt engineering: clean v1.1 theater prefix + DSH-schema-safe refusal/empty retry + mid-stream cutoff auto-continuation.",
   "type": "module",
   "main": "art-guard.js",
   "files": [

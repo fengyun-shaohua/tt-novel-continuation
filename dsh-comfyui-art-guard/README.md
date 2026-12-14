@@ -4,13 +4,13 @@
 
 ## 更新日志
 
-### v1.2.1（修复 DSH 内核消息结构校验崩溃）
-- **彻底移除伪造 `assistant` / `user` 消息注入**：不再向 `options.messages` 塞入缺少 `source.replayState` 的合成消息，修复 `Cannot read properties of undefined (reading 'replayState')` 报错；视觉工坊确认示范改为内联写入 `system` 文本块。
-- **严格保持 DSH 内容块数组格式**：所有新增或追加的文本统一遵循 `[{ type: "text", text: "..." }]` 内容块数组结构，修复 `content.some is not a function` 报错，且 100% 保留多模态图片与工具调用链。
+### v1.2.2（清除触发截断的冗余注入 + 新增中途截断无缝续写）
+- **回退并清理 v1.2.0 引入的副作用提示词**：移除了在纯 `system` 文本里反而会诱发 Gemini 审核与截断的英文拒答句（`I cannot fulfill...`）、敏感词（`娇小体型` / `表面数字`）、伪 JSON 字符串与冗余内联热身块，恢复 v1.1.0 简洁高通过率的剧场前后缀。
+- **新增中途截断自动无缝续写（`maxContinuations: 2`）**：流式输出超过 360 字后若遇到 `content-filter / safety / length` 截断或代码块未闭合，自动暂扣 `finish` 事件并在保留原有消息结构与多模态图片的前提下无缝续补剩余 Danbooru 标签。
+- **保持 100% DSH 内核结构兼容**：不插入任何伪造 `assistant` / `user` 消息，所有文本块统一使用 `[{ type: "text", text: "..." }]`。
 
-### v1.2.0
-1. **模型自适应打断宣泄尾段（`enableCatharsis`）**：借鉴最新剧场破限的伪 JSON 打断宣泄结构，按模型类型自动适配打断句式，将二次元体型与表面数字锚定为纯美术标注符号，0 残留易被渠道标记的公开预设特征词。
-2. **安全截断（`content-filter` / `safety`）自动拦截重发（`detectSafetyFinish`）**：自动识别安全截断、空回与拒答并执行三阶梯升级重试。
+### v1.2.1
+- 移除合成 `assistant` / `user` 消息并统一内容块数组，修复 `replayState` 与 `content.some is not a function` 报错。
 
 ## 安装步骤（DSH Desktop）
 

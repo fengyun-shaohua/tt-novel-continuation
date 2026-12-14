@@ -3,7 +3,14 @@
       name: dsh-comfyui-art-guard
       config:
         enabled: true
+        injectPosition: both
+        providers: []
+        models:
+          - gemini
+        excludeModels:
+          - deepseek
+        includeWhenUnknown: true
         maxRetries: 3
+        maxContinuations: 2
         stripPurgeHardWords: true
         detectSafetyFinish: true
-        maxContinuations: 2

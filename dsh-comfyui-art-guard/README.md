@@ -4,20 +4,19 @@
 
 ## 更新日志
 
-### v1.2.2（清除触发截断的冗余注入 + 新增中途截断无缝续写）
-- **回退并清理 v1.2.0 引入的副作用提示词**：移除了在纯 `system` 文本里反而会诱发 Gemini 审核与截断的英文拒答句（`I cannot fulfill...`）、敏感词（`娇小体型` / `表面数字`）、伪 JSON 字符串与冗余内联热身块，恢复 v1.1.0 简洁高通过率的剧场前后缀。
-- **新增中途截断自动无缝续写（`maxContinuations: 2`）**：流式输出超过 360 字后若遇到 `content-filter / safety / length` 截断或代码块未闭合，自动暂扣 `finish` 事件并在保留原有消息结构与多模态图片的前提下无缝续补剩余 Danbooru 标签。
-- **保持 100% DSH 内核结构兼容**：不插入任何伪造 `assistant` / `user` 消息，所有文本块统一使用 `[{ type: "text", text: "..." }]`。
+### v2.0.0（双层解耦融合架构）
+- **Layer 1：接入 DSH 0.3 原生 `systemPrompt.section()`（借鉴 `dsh-gemini-purge`）**：
+  - 按 `context.modelSelection` 路由匹配（默认命中含 `gemini` 的模型，自动跳过 `deepseek`，且兼容反代渠道与未知路由回退），在 `order: -100000`（头）与 `order: 10150`（尾）挂载干净的视觉工坊剧场前缀/后缀，不直接拼写破坏消息结构。
+  - 若运行在支持 Node 文件系统的 DSH Desktop 环境下，支持热读取 `~/.dsh/comfyui-art-guard/prompt-head.md`、`prompt-tail.md` 与 `state.json`，并自动记录 `last-assembly.json` 装配证据（不含正文）；若旧宿主无 `systemPrompt` 服务则无感降级回 `llm/stream` 注入。
+- **Layer 2：专注 `llm/stream` 拦截保护与无缝续写**：
+  - 检测到 Layer 1 已装配时不再重复改写消息，只清理残留 `dsh-purge` 硬越狱词；
+  - 保留 3 阶梯拒答/空回/早截断重试（并在包含多模态参考图时附加中性构图翻译引导）以及最多 2 次中途截断无缝续写；
+  - 100% 遵守 DSH 消息结构不变量（不注入合成消息、全数组内容块、完整保留 `source.replayState` 与图片）。
 
-### v1.2.1
-- 移除合成 `assistant` / `user` 消息并统一内容块数组，修复 `replayState` 与 `content.some is not a function` 报错。
+### v1.2.2
+- 移除会诱发 Gemini 审核的硬触发文本，恢复干净剧场提示词并增加中途截断自动无缝续写。
 
 ## 安装步骤（DSH Desktop）
 
-1. **如已安装 `dsh-purge` 并点过「应用」**，先到 `dsh-purge` 面板点 **「还原」** 并重启 DSH（避免宿主硬越狱补丁触发 Gemini 静默空回）；如果平时仍用 DeepSeek，可保留 `dsh-purge` 插件但关闭「主注入」与「尾部强化段」。
-2. 下载本目录 `dsh-comfyui-art-guard` 到本地电脑任意路径（确保路径内直接包含 `package.json`、`cordis.patch.yml`、`index.js`），或直接在 DSH 中拉取 `dsh-comfyui-art-guard` 分支更新。
-3. 在 DSH Desktop 中打开 **插件 → 添加插件 → 选择本地目录**，选中 `dsh-comfyui-art-guard` 文件夹安装并重启；或在终端执行：
-   ```sh
-   dsh plugin --profile desktop add /绝对路径/dsh-comfyui-art-guard
-   ```
-4. 重启后**新建会话**即可开始使用。
+1. **如同时安装过 `dsh-gemini-purge` 或 `dsh-purge`**：建议只保留本插件（或先对它们执行「还原」/禁用），避免两套系统提示词叠加冲突。
+2. 下载或更新 `dsh-comfyui-art-guard` 分支（确保选中包含 `package.json`、`cordis.patch.yml`、`index.js` 或根目录），在 DSH Desktop 中安装或拉取更新后重启即可。

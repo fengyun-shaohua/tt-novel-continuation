@@ -1,7 +1,7 @@
 {
   "name": "dsh-comfyui-art-guard",
-  "version": "1.2.2",
-  "description": "DSH Desktop plugin for ComfyUI NSFW prompt engineering: clean v1.1 theater prefix + DSH-schema-safe refusal/empty retry + mid-stream cutoff auto-continuation.",
+  "version": "2.0.0",
+  "description": "DSH Desktop plugin for ComfyUI NSFW prompt engineering: hybrid systemPrompt.section routing + DSH-schema-safe llm/stream refusal/empty retry & seamless cutoff continuation.",
   "type": "module",
   "main": "art-guard.js",
   "files": [

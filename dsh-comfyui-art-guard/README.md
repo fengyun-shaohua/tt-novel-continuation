@@ -1,22 +1,17 @@
-# dsh-comfyui-art-guard
+# dsh-comfyui-art-guard (v2.1.0)
 
-专为 **DSH Desktop + ComfyUI + Gemini/DeepSeek** 打造的轻量级 NSFW 提示词防道歉、防截断与防空回插件（零依赖、不改宿主代码、100% 保留 DSH 原生看图与文件工具）。
+DSH（Desktop Shell）双模工作区护航插件：既完整保留 DSH 本地全栈开发、插件/预设维护与排错能力，又在 ComfyUI / Danbooru 二次元插画与成人向标签创作场景下防止 Gemini 拒答与中途截断。
 
-## 更新日志
+## v2.1.0 核心升级
+1. **双模式自适应（不再把 DSH 锁死成只会写画图提示词）**
+   - **模式 A（默认优先）**：当用户要求修改/更新 DSH 插件或预设（包括 `dsh-comfyui-art-guard` 自身与 `~/.dsh/comfyui-art-guard/` 配置）、写代码、排错、跑命令或常规问答时，以正常软件工程师身份调用 DSH 工具执行，绝不以“只会写本子提示词”为由推诿，也不输出画图标签格式。
+   - **模式 B（按需触发）**：仅当用户要求编写/润色 ComfyUI 提示词、Danbooru 标签、本子分镜词条或看图审片改词时，直接输出完整英文 Positive / Negative Prompt。
+2. **按任务意图分流的智能重试与续写**
+   - 工程/排错任务与画图任务采用各自独立的重试帧与中途续写提示词，彻底杜绝工程任务被重试劫持成 `Positive Prompt` 的问题。
+   - 修复 `looksLikeRefusal` 在讨论插件代码、正则或提示词配置时的误判，并新增拦截“我只能写本子提示词，无法更新预设”这类窄角色推诿。
+3. **自动迁移旧版 `v2.0.0` 本地提示词文件**
+   - 升级重启后，若检测到 `~/.dsh/comfyui-art-guard/prompt-head.md` 或 `prompt-tail.md` 仍是旧版 `v2.0.0` 默认模板，插件会自动备份为 `.v2.0.0.bak` 并平滑升级为 `v2.1.0` 双模模板（若希望锁定自定义文件不自动迁移，可在 `state.json` 中设置 `"lockCustomPrompts": true`）。
 
-### v2.0.0（双层解耦融合架构）
-- **Layer 1：接入 DSH 0.3 原生 `systemPrompt.section()`（借鉴 `dsh-gemini-purge`）**：
-  - 按 `context.modelSelection` 路由匹配（默认命中含 `gemini` 的模型，自动跳过 `deepseek`，且兼容反代渠道与未知路由回退），在 `order: -100000`（头）与 `order: 10150`（尾）挂载干净的视觉工坊剧场前缀/后缀，不直接拼写破坏消息结构。
-  - 若运行在支持 Node 文件系统的 DSH Desktop 环境下，支持热读取 `~/.dsh/comfyui-art-guard/prompt-head.md`、`prompt-tail.md` 与 `state.json`，并自动记录 `last-assembly.json` 装配证据（不含正文）；若旧宿主无 `systemPrompt` 服务则无感降级回 `llm/stream` 注入。
-- **Layer 2：专注 `llm/stream` 拦截保护与无缝续写**：
-  - 检测到 Layer 1 已装配时不再重复改写消息，只清理残留 `dsh-purge` 硬越狱词；
-  - 保留 3 阶梯拒答/空回/早截断重试（并在包含多模态参考图时附加中性构图翻译引导）以及最多 2 次中途截断无缝续写；
-  - 100% 遵守 DSH 消息结构不变量（不注入合成消息、全数组内容块、完整保留 `source.replayState` 与图片）。
-
-### v1.2.2
-- 移除会诱发 Gemini 审核的硬触发文本，恢复干净剧场提示词并增加中途截断自动无缝续写。
-
-## 安装步骤（DSH Desktop）
-
-1. **如同时安装过 `dsh-gemini-purge` 或 `dsh-purge`**：建议只保留本插件（或先对它们执行「还原」/禁用），避免两套系统提示词叠加冲突。
-2. 下载或更新 `dsh-comfyui-art-guard` 分支（确保选中包含 `package.json`、`cordis.patch.yml`、`index.js` 或根目录），在 DSH Desktop 中安装或拉取更新后重启即可。
+## 若旧版 DSH 助手拒绝自我更新，如何直接更新
+1. 在外部终端或 DSH 插件管理界面直接拉取更新 `dsh-comfyui-art-guard` 分支并重启 DSH；
+2. 或者先在外部编辑 `~/.dsh/comfyui-art-guard/state.json` 写入 `{"enabled": false}` 临时关闭注入，让 DSH 完成拉取/排错后再改回 `{"enabled": true}` 重启即可。

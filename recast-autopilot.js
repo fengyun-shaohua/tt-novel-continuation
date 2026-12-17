@@ -4,7 +4,7 @@ import { resolveCurrentTargetChapterIndex } from './context-assembler.js';
 import { refreshReaderWidgets } from './reader-ui.js';
 import { loadLedger, loadNovelData, normalizeRecastConfig, saveLedger } from './storage.js';
 
-const RECAST_AP_VERSION = '1.9.14';
+const RECAST_AP_VERSION = '1.9.15';
 
 function stripNonProseTags(raw) {
     return String(raw || '')
@@ -206,19 +206,31 @@ function installRecastAutoPilotSuite() {
         const quickBtn = document.getElementById('tt-novel-btn-autopilot');
         if (quickBtn) {
             if (rState.running) {
-                quickBtn.classList.add('running');
-                quickBtn.innerHTML = `<span>⏹ ${rState.label || `换角连写 ${rState.done}/${rState.total}`}</span>`;
+                const wantText = `⏹ ${rState.label || `换角连写 ${rState.done}/${rState.total}`}`;
+                if (!quickBtn.classList.contains('running')) quickBtn.classList.add('running');
+                if (quickBtn.textContent !== wantText) {
+                    quickBtn.innerHTML = `<span>${wantText}</span>`;
+                }
             } else if (!globalThis.__TT_NOVEL_AUTOPILOT_STATE__?.running) {
-                quickBtn.classList.remove('running');
-                quickBtn.innerHTML = '<span>⚡ 自动连写</span>';
+                const wantText = '⚡ 自动连写';
+                if (quickBtn.classList.contains('running')) quickBtn.classList.remove('running');
+                if (quickBtn.textContent !== wantText) {
+                    quickBtn.innerHTML = `<span>${wantText}</span>`;
+                }
             }
         }
         const rcBtn = document.getElementById('tt-novel-rc-batch-write');
         if (rcBtn) {
-            rcBtn.classList.toggle('running', Boolean(rState.running));
-            rcBtn.textContent = rState.running
+            const wantRunning = Boolean(rState.running);
+            if (rcBtn.classList.contains('running') !== wantRunning) {
+                rcBtn.classList.toggle('running', wantRunning);
+            }
+            const wantRcText = wantRunning
                 ? `⏹ 停止连写 (${rState.done}/${rState.total})`
                 : '⚡ 连续换角仿写';
+            if (rcBtn.textContent !== wantRcText) {
+                rcBtn.textContent = wantRcText;
+            }
         }
     };
 
@@ -654,8 +666,9 @@ function installRecastAutoPilotSuite() {
     const ensureRecastTabButton = () => {
         const fillBtn = document.getElementById('tt-novel-rc-fill-write');
         if (!fillBtn || !fillBtn.parentElement) return;
-        if (document.getElementById('tt-novel-rc-batch-write')) {
-            syncButtonsUi();
+        const existing = document.getElementById('tt-novel-rc-batch-write');
+        if (existing) {
+            if (existing.disabled !== fillBtn.disabled) existing.disabled = fillBtn.disabled;
             return;
         }
         const batchBtn = document.createElement('button');
@@ -689,14 +702,26 @@ function installRecastAutoPilotSuite() {
     };
 
     ensureRecastTabButton();
-    const obs = new MutationObserver(() => ensureRecastTabButton());
-    obs.observe(document.body, { childList: true, subtree: true });
+    document.addEventListener('click', (ev) => {
+        if (ev.target?.closest?.('#tt-novel-btn-workbench, #tt-novel-wb-overlay')) {
+            setTimeout(ensureRecastTabButton, 60);
+            setTimeout(ensureRecastTabButton, 260);
+        }
+    }, true);
+    document.addEventListener('change', (ev) => {
+        if (ev.target?.closest?.('#tt-novel-wb-overlay')) {
+            setTimeout(ensureRecastTabButton, 60);
+        }
+    }, true);
 
     console.log(`[tt-novel-continuation] recast-autopilot v${RECAST_AP_VERSION} active`);
 }
 
 export async function init() {
-    await entryInit();
+    if (!globalThis.__TT_NOVEL_ENTRY_BOOTED__) {
+        globalThis.__TT_NOVEL_ENTRY_BOOTED__ = true;
+        await entryInit();
+    }
     installDirectRecastOutlineBypass();
     installRecastAutoPilotSuite();
 }
